@@ -1,0 +1,5 @@
+flask>=3.1
+
+# OCR (optional) – zusätzlich: sudo apt install tesseract-ocr tesseract-ocr-deu
+Pillow>=10.0
+pytesseract>=0.3

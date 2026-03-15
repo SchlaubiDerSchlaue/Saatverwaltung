@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}{% if modus == "neu" %}Neues Saatgut{% else %}Saatgut bearbeiten{% endif %} – Saatverwaltung{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-md-7">
+    <h1 class="h3 mb-4">{% if modus == "neu" %}Neues Saatgut erfassen{% else %}Saatgut bearbeiten{% endif %}</h1>
+
+    {% if ocr_text %}
+    <div class="alert alert-info">
+      <strong>OCR-Rohtext (zur Kontrolle):</strong>
+      <pre class="mt-2 mb-0" style="white-space: pre-wrap; font-size: 0.85em;">{{ ocr_text }}</pre>
+    </div>
+    {% endif %}
+
+    <form method="post"{% if form_action %} action="{{ form_action }}"{% endif %}>
+      {% if foto_id %}<input type="hidden" name="foto_id" value="{{ foto_id }}">{% endif %}
+      {% if batch %}<input type="hidden" name="batch" value="{{ batch }}">{% endif %}
+      {% if batch_count is defined %}<input type="hidden" name="batch_count" value="{{ batch_count }}">{% endif %}
+      <div class="mb-3">
+        <label for="name" class="form-label">Name <span class="text-danger">*</span></label>
+        <input type="text" id="name" name="name" class="form-control" required
+               value="{{ eintrag.name or '' }}">
+      </div>
+
+      <div class="mb-3">
+        <label for="sorte" class="form-label">Sorte</label>
+        <input type="text" id="sorte" name="sorte" class="form-control"
+               value="{{ eintrag.sorte or '' }}">
+      </div>
+
+      <div class="row">
+        <div class="col-sm-6 mb-3">
+          <label for="menge" class="form-label">Menge <span class="text-danger">*</span></label>
+          <input type="number" id="menge" name="menge" class="form-control" required
+                 step="0.01" min="0.01" value="{{ eintrag.menge or '' }}">
+        </div>
+        <div class="col-sm-6 mb-3">
+          <label for="einheit" class="form-label">Einheit <span class="text-danger">*</span></label>
+          <select id="einheit" name="einheit" class="form-select" required>
+            {% for opt in ["g", "Stück", "ml", "Pkg"] %}
+              <option value="{{ opt }}" {% if eintrag.einheit == opt %}selected{% endif %}>{{ opt }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+
+      <div class="mb-3">
+        <label for="ablaufdatum" class="form-label">Ablaufdatum</label>
+        <input type="month" id="ablaufdatum" name="ablaufdatum" class="form-control"
+               value="{{ eintrag.ablaufdatum[:7] if eintrag.ablaufdatum else '' }}">
+      </div>
+
+      <div class="mb-3">
+        <label for="herkunft" class="form-label">Herkunft</label>
+        <input type="text" id="herkunft" name="herkunft" class="form-control"
+               value="{{ eintrag.herkunft or '' }}">
+      </div>
+
+      <div class="mb-3">
+        <label for="notizen" class="form-label">Notizen</label>
+        <textarea id="notizen" name="notizen" class="form-control" rows="3">{{ eintrag.notizen or '' }}</textarea>
+      </div>
+
+      <div class="d-flex gap-2">
+        <button type="submit" class="btn btn-success">
+          {% if batch == "1" %}Speichern & Nächstes Saattütchen{% elif modus == "neu" %}Speichern{% else %}Aktualisieren{% endif %}
+        </button>
+        <a href="{{ url_for('bestand') }}" class="btn btn-outline-secondary">Abbrechen</a>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

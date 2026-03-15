@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}Bestand – Saatverwaltung{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <h1 class="h3 mb-0">Saatgut-Bestand</h1>
+  <div class="d-flex gap-2">
+    <a href="{{ url_for('saatgut_neu') }}" class="btn btn-success">+ Neues Saatgut</a>
+    <a href="{{ url_for('saatgut_neu_via_foto') }}" class="btn btn-outline-success">📷 Via Foto</a>
+    <a href="{{ url_for('saatgut_batch') }}" class="btn btn-outline-success">📷 Batch-Erfassung</a>
+  </div>
+</div>
+
+<div class="d-flex flex-wrap gap-2 mb-3 align-items-center">
+  <form class="d-flex gap-1" method="get" action="{{ url_for('bestand') }}">
+    <input type="hidden" name="filter_status" value="{{ filter_status }}">
+    <input type="search" name="suche" class="form-control form-control-sm" style="max-width: 280px;"
+           placeholder="Suche nach Name oder Sorte…" value="{{ suche }}">
+    <button class="btn btn-sm btn-outline-secondary" type="submit">Suchen</button>
+    {% if suche %}
+      <a href="{{ url_for('bestand', filter_status=filter_status) }}" class="btn btn-sm btn-outline-danger">×</a>
+    {% endif %}
+  </form>
+  <div class="btn-group btn-group-sm" role="group">
+    <a href="{{ url_for('bestand', filter_status='alle', suche=suche) }}"
+       class="btn {% if filter_status == 'alle' %}btn-secondary{% else %}btn-outline-secondary{% endif %}">Alle</a>
+    <a href="{{ url_for('bestand', filter_status='abgelaufen', suche=suche) }}"
+       class="btn {% if filter_status == 'abgelaufen' %}btn-danger{% else %}btn-outline-danger{% endif %}">Abgelaufen</a>
+    <a href="{{ url_for('bestand', filter_status='niedrig', suche=suche) }}"
+       class="btn {% if filter_status == 'niedrig' %}btn-warning{% else %}btn-outline-warning{% endif %}">Niedriger Bestand</a>
+  </div>
+</div>
+
+{% if eintraege %}
+<div class="table-responsive">
+  <table class="table table-hover align-middle" id="bestand-table">
+    <thead class="table-light">
+      <tr>
+        <th data-sort="name" style="cursor:pointer;">Name <span class="sort-indicator"></span></th>
+        <th data-sort="sorte" style="cursor:pointer;">Sorte <span class="sort-indicator"></span></th>
+        <th data-sort="verbleibend" style="cursor:pointer;">Verbleibend <span class="sort-indicator"></span></th>
+        <th>Einheit</th>
+        <th data-sort="ablaufdatum" style="cursor:pointer;">Ablaufdatum <span class="sort-indicator"></span></th>
+        <th data-sort="herkunft" style="cursor:pointer;">Herkunft <span class="sort-indicator"></span></th>
+        <th>Aktionen</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in eintraege %}
+      <tr class="{% if e.abgelaufen %}table-danger{% elif e.niedrig %}table-warning{% endif %}">
+        <td data-value="{{ e.name }}">
+          <strong>{{ e.name }}</strong>
+          {% if e.abgelaufen %}
+            <span class="badge bg-danger ms-1">Abgelaufen</span>
+          {% elif e.niedrig %}
+            <span class="badge bg-warning text-dark ms-1">Niedriger Bestand</span>
+          {% endif %}
+        </td>
+        <td data-value="{{ e.sorte or '' }}">{{ e.sorte or "–" }}</td>
+        <td data-value="{{ "%.4f"|format(e.verbleibend) }}">{{ "%.2f"|format(e.verbleibend) }}</td>
+        <td>{{ e.einheit }}</td>
+        <td data-value="{{ e.ablaufdatum or '' }}">{{ e.ablaufdatum or "–" }}</td>
+        <td data-value="{{ e.herkunft or '' }}">{{ e.herkunft or "–" }}</td>
+        <td>
+          <div class="btn-group btn-group-sm">
+            <a href="{{ url_for('verbrauch_buchen', id_=e.id) }}" class="btn btn-outline-primary">Verbrauch</a>
+            <a href="{{ url_for('fotos_verwalten', id_=e.id) }}" class="btn btn-outline-info">Fotos</a>
+            <a href="{{ url_for('saatgut_bearbeiten', id_=e.id) }}" class="btn btn-outline-secondary">Bearbeiten</a>
+            <form method="post" action="{{ url_for('saatgut_loeschen', id_=e.id) }}" style="display:inline"
+                  onsubmit="return confirm('{{ e.name }} wirklich löschen?')">
+              <button class="btn btn-outline-danger" type="submit">Löschen</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+  <div class="alert alert-info">
+    {% if suche or filter_status != 'alle' %}
+      Keine Einträge für diese Suche/Filterung gefunden.
+    {% else %}
+      Noch kein Saatgut erfasst. <a href="{{ url_for('saatgut_neu') }}">Jetzt hinzufügen.</a>
+    {% endif %}
+  </div>
+{% endif %}
+
+<script>
+(function () {
+  var table = document.getElementById("bestand-table");
+  if (!table) return;
+  var headers = table.querySelectorAll("th[data-sort]");
+  var sortCol = null, sortAsc = true;
+
+  headers.forEach(function (th) {
+    th.addEventListener("click", function () {
+      var col = th.dataset.sort;
+      if (sortCol === col) {
+        sortAsc = !sortAsc;
+      } else {
+        sortCol = col;
+        sortAsc = true;
+      }
+      headers.forEach(function (h) {
+        h.querySelector(".sort-indicator").textContent = "";
+      });
+      th.querySelector(".sort-indicator").textContent = sortAsc ? " ▲" : " ▼";
+      sortTable(col, sortAsc);
+    });
+  });
+
+  function sortTable(col, asc) {
+    var tbody = table.querySelector("tbody");
+    var rows = Array.from(tbody.querySelectorAll("tr"));
+    var colIndex = Array.from(table.querySelectorAll("th")).findIndex(function (h) {
+      return h.dataset.sort === col;
+    });
+    rows.sort(function (a, b) {
+      var va = (a.querySelectorAll("td")[colIndex] || {}).dataset && a.querySelectorAll("td")[colIndex].dataset.value || "";
+      var vb = (b.querySelectorAll("td")[colIndex] || {}).dataset && b.querySelectorAll("td")[colIndex].dataset.value || "";
+      var na = parseFloat(va), nb = parseFloat(vb);
+      var cmp = (!isNaN(na) && !isNaN(nb)) ? na - nb : va.localeCompare(vb, "de");
+      return asc ? cmp : -cmp;
+    });
+    rows.forEach(function (r) { tbody.appendChild(r); });
+  }
+})();
+</script>
+{% endblock %}
