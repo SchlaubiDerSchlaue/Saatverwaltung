@@ -5,7 +5,7 @@ import tempfile
 import uuid
 from datetime import date, datetime
 
-from flask import Flask, flash, redirect, render_template, request, url_for
+from flask import Flask, flash, jsonify, redirect, render_template, request, url_for
 
 app = Flask(__name__)
 app.secret_key = "saatverwaltung-secret-key"
@@ -157,10 +157,16 @@ def saatgut_neu():
         if batch == "1":
             new_count = batch_count + 1
             flash(f"Eintrag {new_count} gespeichert – weiter mit nächstem oder Fertig drücken.", "success")
-            return redirect(url_for("saatgut_neu_via_foto", batch=1, count=new_count))
+            return redirect(url_for("saatgut_neu", batch=1, count=new_count))
         flash(f'"{name}" wurde erfasst.', "success")
         return redirect(url_for("bestand"))
-    return render_template("saatgut_form.html", eintrag={}, modus="neu")
+    batch = request.args.get("batch", "0")
+    try:
+        batch_count = int(request.args.get("count", "0"))
+    except ValueError:
+        batch_count = 0
+    return render_template("saatgut_form.html", eintrag={}, modus="neu",
+                           batch=batch, batch_count=batch_count)
 
 
 @app.route("/saatgut/<id_>/bearbeiten", methods=["GET", "POST"])
@@ -393,97 +399,78 @@ def saatgut_batch():
     return render_template("batch_start.html")
 
 
-@app.route("/saatgut/neu/via-foto", methods=["GET", "POST"])
-def saatgut_neu_via_foto():
-    if request.method == "POST":
-        foto_id = request.form.get("foto_id", "").strip() or str(uuid.uuid4())
-        batch = request.form.get("batch", "0").strip()
-        try:
-            batch_count = int(request.form.get("batch_count", "0"))
-        except ValueError:
-            batch_count = 0
-
-        vorne = request.files.get("foto_vorne")
-        hinten = request.files.get("foto_hinten")
-        if (not vorne or vorne.filename == "") and (not hinten or hinten.filename == ""):
-            flash("Mindestens ein Foto ist erforderlich.", "danger")
-            return render_template("foto_neu_form.html", foto_id=foto_id, batch=batch,
-                                   batch_count=batch_count)
-
-        zielverz = os.path.join(FOTOS_DIR, foto_id)
-        os.makedirs(zielverz, exist_ok=True)
-        gespeicherte_pfade = []
-        for seite, datei in [("vorne", vorne), ("hinten", hinten)]:
-            if not datei or datei.filename == "":
-                continue
-            ext = os.path.splitext(datei.filename)[1].lower()
-            if ext not in ALLOWED_EXTENSIONS:
-                ext = ".jpg"
-            dateiname = f"{seite}{ext}"
-            zielpfad = os.path.join(zielverz, dateiname)
-            datei.save(zielpfad)
-            gespeicherte_pfade.append(zielpfad)
-
-        # OCR
-        name, sorte, herkunft, ablaufdatum, rohtext = "", "", "", "", ""
-        try:
-            import pytesseract
-            from PIL import Image
-            rohtext_teile = []
-            for pfad in gespeicherte_pfade:
-                try:
-                    img = Image.open(pfad)
-                    text = pytesseract.image_to_string(img, lang="deu")
-                    rohtext_teile.append(text)
-                except Exception as e:
-                    flash(f"OCR-Fehler: {e}", "warning")
-            if rohtext_teile:
-                rohtext = "\n".join(rohtext_teile)
-                zeilen = [z.strip() for z in rohtext.splitlines() if z.strip()]
-                for m in re.finditer(r"(\d{2})[./](\d{4})", rohtext):
-                    ablaufdatum = f"{m.group(2)}-{m.group(1)}"
-                    break
-                if not ablaufdatum:
-                    for m in re.finditer(r"(\d{2})[./](\d{2})[./](\d{4})", rohtext):
-                        ablaufdatum = f"{m.group(3)}-{m.group(2)}"
-                        break
-                herkunft = zeilen[0] if zeilen else ""
-                if len(zeilen) > 1:
-                    name = zeilen[1]
-                if len(zeilen) > 2:
-                    sorte = zeilen[2]
-        except ImportError:
-            flash("Tesseract nicht installiert – Felder bitte manuell ausfüllen.", "warning")
-
-        vorausgefuellt = {
-            "name": name,
-            "sorte": sorte,
-            "herkunft": herkunft,
-            "ablaufdatum": ablaufdatum,
-            "menge": "",
-            "einheit": "g",
-            "notizen": "",
-        }
-        return render_template(
-            "saatgut_form.html",
-            eintrag=vorausgefuellt,
-            modus="neu",
-            ocr_text=rohtext or None,
-            foto_id=foto_id,
-            batch=batch,
-            batch_count=batch_count,
-            form_action=url_for("saatgut_neu"),
-        )
-
-    # GET
+@app.route("/saatgut/ocr", methods=["POST"])
+def saatgut_ocr():
     foto_id = str(uuid.uuid4())
+    vorne = request.files.get("foto_vorne")
+    hinten = request.files.get("foto_hinten")
+    if (not vorne or vorne.filename == "") and (not hinten or hinten.filename == ""):
+        return jsonify({"error": "Mindestens ein Foto erforderlich."}), 400
+
+    zielverz = os.path.join(FOTOS_DIR, foto_id)
+    os.makedirs(zielverz, exist_ok=True)
+    gespeicherte_pfade = []
+    for seite, datei in [("vorne", vorne), ("hinten", hinten)]:
+        if not datei or datei.filename == "":
+            continue
+        ext = os.path.splitext(datei.filename)[1].lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            ext = ".jpg"
+        dateiname = f"{seite}{ext}"
+        zielpfad = os.path.join(zielverz, dateiname)
+        datei.save(zielpfad)
+        gespeicherte_pfade.append(zielpfad)
+
+    name, sorte, herkunft, ablaufdatum, rohtext = "", "", "", "", ""
+    try:
+        import pytesseract
+        from PIL import Image
+        rohtext_teile = []
+        for pfad in gespeicherte_pfade:
+            try:
+                img = Image.open(pfad)
+                text = pytesseract.image_to_string(img, lang="deu")
+                rohtext_teile.append(text)
+            except Exception:
+                pass
+        if rohtext_teile:
+            rohtext = "\n".join(rohtext_teile)
+            zeilen = [z.strip() for z in rohtext.splitlines() if z.strip()]
+            for m in re.finditer(r"(\d{2})[./](\d{4})", rohtext):
+                ablaufdatum = f"{m.group(2)}-{m.group(1)}"
+                break
+            if not ablaufdatum:
+                for m in re.finditer(r"(\d{2})[./](\d{2})[./](\d{4})", rohtext):
+                    ablaufdatum = f"{m.group(3)}-{m.group(2)}"
+                    break
+            herkunft = zeilen[0] if zeilen else ""
+            if len(zeilen) > 1:
+                name = zeilen[1]
+            if len(zeilen) > 2:
+                sorte = zeilen[2]
+    except ImportError:
+        pass
+
+    return jsonify({
+        "foto_id": foto_id,
+        "name": name,
+        "sorte": sorte,
+        "herkunft": herkunft,
+        "ablaufdatum": ablaufdatum,
+        "ocr_text": rohtext,
+    })
+
+
+@app.route("/saatgut/neu/via-foto")
+def saatgut_neu_via_foto():
     batch = request.args.get("batch", "0")
     try:
-        batch_count = int(request.args.get("count", "0"))
+        count = int(request.args.get("count", "0"))
     except ValueError:
-        batch_count = 0
-    return render_template("foto_neu_form.html", foto_id=foto_id, batch=batch,
-                           batch_count=batch_count)
+        count = 0
+    if batch == "1":
+        return redirect(url_for("saatgut_neu", batch=1, count=count))
+    return redirect(url_for("saatgut_neu"))
 
 
 if __name__ == "__main__":
