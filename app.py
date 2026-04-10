@@ -58,8 +58,39 @@ def ist_niedrig(eintrag: dict) -> bool:
 def ist_abgelaufen(eintrag: dict) -> bool:
     if not eintrag.get("ablaufdatum"):
         return False
-    return eintrag["ablaufdatum"] < date.today().isoformat()
+    try:
+        return eintrag["ablaufdatum"] < date.today().strftime("%Y-%m")
+    except Exception:
+        return False
 
+
+def migriere_ablaufdaten() -> None:
+    """Normalisiert alle Ablaufdaten im JSON auf YYYY-MM Format."""
+    data = load_data()
+    geaendert = False
+    for eintrag in data.get("saatgut", []):
+        raw = eintrag.get("ablaufdatum")
+        if not raw:
+            continue
+        if re.fullmatch(r"\d{4}-\d{2}", raw):
+            continue
+        m = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", raw)
+        if m:
+            eintrag["ablaufdatum"] = f"{m.group(1)}-{m.group(2)}"
+            geaendert = True
+            continue
+        m = re.fullmatch(r"\d{2}\.(\d{2})\.(\d{4})(?:-\d{2})?", raw)
+        if m:
+            eintrag["ablaufdatum"] = f"{m.group(2)}-{m.group(1)}"
+            geaendert = True
+            continue
+        eintrag["ablaufdatum"] = None
+        geaendert = True
+    if geaendert:
+        save_data(data)
+
+
+migriere_ablaufdaten()
 
 # --- Routen ---
 
@@ -121,7 +152,7 @@ def saatgut_neu():
                                    foto_id=foto_id, batch=batch, batch_count=batch_count,
                                    form_action=url_for("saatgut_neu"))
         ablaufdatum_raw = request.form.get("ablaufdatum", "").strip()
-        ablaufdatum = (ablaufdatum_raw + "-01") if ablaufdatum_raw else None
+        ablaufdatum = ablaufdatum_raw if ablaufdatum_raw else None
         jetzt = datetime.now().isoformat(timespec="seconds")
         entry_id = foto_id if foto_id else str(uuid.uuid4())
         fotos = []
@@ -193,7 +224,7 @@ def saatgut_bearbeiten(id_):
         eintrag["menge"] = menge
         eintrag["einheit"] = einheit
         ablaufdatum_raw = request.form.get("ablaufdatum", "").strip()
-        eintrag["ablaufdatum"] = (ablaufdatum_raw + "-01") if ablaufdatum_raw else None
+        eintrag["ablaufdatum"] = ablaufdatum_raw if ablaufdatum_raw else None
         eintrag["herkunft"] = request.form.get("herkunft", "").strip()
         eintrag["notizen"] = request.form.get("notizen", "").strip()
         eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
@@ -382,7 +413,7 @@ def fotos_analysieren(id_):
         **eintrag,
         "name": name,
         "sorte": sorte,
-        "ablaufdatum": ablaufdatum or ablaufdatum_existing[:7],
+        "ablaufdatum": ablaufdatum or ablaufdatum_existing,
         "herkunft": herkunft,
     }
     return render_template(
@@ -458,6 +489,96 @@ def saatgut_ocr():
         "herkunft": herkunft,
         "ablaufdatum": ablaufdatum,
         "ocr_text": rohtext,
+    })
+
+
+@app.route("/saatgut/ki", methods=["POST"])
+def saatgut_ki():
+    import base64
+    _key_file = os.path.join(os.path.dirname(__file__), ".env", "claude-key.txt")
+    try:
+        with open(_key_file, "r", encoding="utf-8") as _f:
+            api_key = _f.read().strip()
+    except FileNotFoundError:
+        api_key = ""
+    if not api_key:
+        return jsonify({"error": f"Kein API-Key gefunden. Bitte in {_key_file} eintragen."}), 503
+
+    foto_id = request.form.get("foto_id", "").strip() or str(uuid.uuid4())
+    vorne = request.files.get("foto_vorne")
+    hinten = request.files.get("foto_hinten")
+
+    zielverz = os.path.join(FOTOS_DIR, foto_id)
+    for seite, datei in [("vorne", vorne), ("hinten", hinten)]:
+        if not datei or datei.filename == "":
+            continue
+        ext = os.path.splitext(datei.filename)[1].lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            ext = ".jpg"
+        os.makedirs(zielverz, exist_ok=True)
+        datei.save(os.path.join(zielverz, f"{seite}{ext}"))
+
+    bild_pfade = []
+    if os.path.isdir(zielverz):
+        for filename in sorted(os.listdir(zielverz)):
+            if os.path.splitext(filename)[1].lower() in ALLOWED_EXTENSIONS:
+                bild_pfade.append(os.path.join(zielverz, filename))
+
+    if not bild_pfade:
+        return jsonify({"error": "Keine Bilder vorhanden. Bitte zuerst Fotos hochladen."}), 400
+
+    try:
+        import anthropic
+    except ImportError:
+        return jsonify({"error": "anthropic-Paket nicht installiert. Bitte 'pip install anthropic' ausführen."}), 503
+
+    _MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
+    inhalt = []
+    for pfad in bild_pfade:
+        with open(pfad, "rb") as f:
+            bild_b64 = base64.standard_b64encode(f.read()).decode("utf-8")
+        media_type = _MEDIA_TYPES.get(os.path.splitext(pfad)[1].lower(), "image/jpeg")
+        inhalt.append({
+            "type": "image",
+            "source": {"type": "base64", "media_type": media_type, "data": bild_b64},
+        })
+    inhalt.append({
+        "type": "text",
+        "text": (
+            "Du analysierst das Foto einer Saattüte. "
+            "Extrahiere folgende Felder als JSON-Objekt:\n"
+            "- name: Pflanzenname (z.B. \"Tomate\", \"Basilikum\")\n"
+            "- sorte: Sortenbezeichnung (leer wenn nicht vorhanden)\n"
+            "- herkunft: Marke oder Hersteller\n"
+            "- ablaufdatum: Ablaufdatum im Format YYYY-MM (leer wenn nicht erkennbar)\n"
+            "- menge: Menge als Zahl ohne Einheit (leer wenn nicht erkennbar)\n"
+            "- einheit: genau einer dieser Werte: g / Stück / ml / Pkg (leer wenn unklar)\n\n"
+            "Antworte nur mit dem JSON-Objekt, keine Erklärungen."
+        ),
+    })
+
+    try:
+        client = anthropic.Anthropic(api_key=api_key)
+        antwort = client.messages.create(
+            model="claude-haiku-4-5-20251001",
+            max_tokens=512,
+            messages=[{"role": "user", "content": inhalt}],
+        )
+        antwort_text = antwort.content[0].text.strip()
+        antwort_text = re.sub(r"^```[a-z]*\n?", "", antwort_text)
+        antwort_text = re.sub(r"\n?```$", "", antwort_text)
+        ki_daten = json.loads(antwort_text)
+    except Exception as e:
+        return jsonify({"error": f"KI-Fehler: {e}"}), 500
+
+    return jsonify({
+        "foto_id": foto_id,
+        "name": ki_daten.get("name", ""),
+        "sorte": ki_daten.get("sorte", ""),
+        "herkunft": ki_daten.get("herkunft", ""),
+        "ablaufdatum": ki_daten.get("ablaufdatum", ""),
+        "menge": str(ki_daten.get("menge", "")),
+        "einheit": ki_daten.get("einheit", ""),
     })
 
 
