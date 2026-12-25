@@ -279,7 +279,7 @@ def pruefe_stammdaten(form) -> tuple[dict | None, str | None]:
         return None, "Menge muss größer als 0 sein."
     ablauf_roh = form.get("ablaufdatum", "").strip()
     if ablauf_roh and not MONAT_RE.fullmatch(ablauf_roh):
-        return None, "Ablaufdatum bitte als Monat und Jahr angeben."
+        return None, "Ablaufdatum bitte im Format JJJJ-MM angeben, zum Beispiel 2027-03."
     return {
         "name": name,
         "sorte": form.get("sorte", "").strip(),

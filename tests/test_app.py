@@ -162,6 +162,34 @@ def test_ablauf_im_aktuellen_monat_gilt_noch():
     assert saat.ist_abgelaufen({"ablaufdatum": "2020-01"}) is True
 
 
+def test_saatgut_formular_zeigt_ablaufdatum_format(client):
+    neu = client.get("/saatgut/neu").get_data(as_text=True)
+    assert "Format: JJJJ-MM" in neu
+    assert "2027-03" in neu
+    assert 'placeholder="JJJJ-MM, z. B. 2027-03"' in neu
+    assert 'id="ablaufdatum-hilfe"' in neu
+    anlegen(client)
+    eintrag = erster_eintrag()
+    bearbeiten = client.get(f"/saatgut/{eintrag['id']}/bearbeiten").get_data(as_text=True)
+    assert "Format: JJJJ-MM" in bearbeiten
+    assert 'placeholder="JJJJ-MM, z. B. 2027-03"' in bearbeiten
+    assert 'id="ablaufdatum-hilfe"' in bearbeiten
+
+
+def test_ungueltiges_ablaufdatum_nennt_format(client):
+    antwort = anlegen(client, ablaufdatum="03.2027")
+    assert antwort.status_code == 200
+    seite = antwort.get_data(as_text=True)
+    assert "Ablaufdatum bitte im Format JJJJ-MM angeben, zum Beispiel 2027-03." in seite
+    assert saat.load_data()["saatgut"] == []
+
+
+def test_ablaufdatum_im_format_jjjj_mm_wird_gespeichert(client):
+    antwort = anlegen(client, ablaufdatum="2027-03")
+    assert antwort.status_code == 302
+    assert erster_eintrag()["ablaufdatum"] == "2027-03"
+
+
 def test_ohne_anmeldung_kein_bestand(client):
     client.post("/abmelden", data={"csrf_token": csrf(client)})
     antwort = client.get("/bestand", follow_redirects=False)
