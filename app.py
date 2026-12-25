@@ -1,98 +1,706 @@
+import fcntl
+import io
 import json
 import os
 import re
+import secrets
+import shutil
 import tempfile
 import uuid
-from datetime import date, datetime
+import zipfile
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from functools import wraps
 
-from flask import Flask, flash, jsonify, redirect, render_template, request, url_for
+from flask import (
+    Flask,
+    abort,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+import konto
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.path.join(BASE_DIR, "data")
+DATA_FILE = os.path.join(DATA_DIR, "saatgut.json")
+LOCK_FILE = os.path.join(DATA_DIR, "saatgut.lock")
+DRAFT_FILE = os.path.join(DATA_DIR, "entwuerfe.json")
+SECRET_FILE = os.path.join(DATA_DIR, ".secret")
+FOTOS_DIR = os.path.join(BASE_DIR, "static", "fotos")
+BACKUP_DIR = os.path.join(DATA_DIR, "sicherungen")
+
+EINHEITEN = ("g", "Stück", "ml", "Pkg")
+ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+)
+MONAT_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+DATUM_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MARKEN = (
+    "quedlinburger",
+    "gardenline",
+    "bingenheimer",
+    "kiepenkerl",
+    "sperli",
+    "floraself",
+    "reinsaat",
+    "dreschflegel",
+    "nebelung",
+    "austrosaat",
+    "sativa",
+)
 
 app = Flask(__name__)
-app.secret_key = "saatverwaltung-secret-key"
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
 
-DATA_FILE = os.path.join(os.path.dirname(__file__), "data", "saatgut.json")
-FOTOS_DIR = os.path.join(os.path.dirname(__file__), "static", "fotos")
-ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+
+def _secret_key() -> str:
+    env_key = os.environ.get("SECRET_KEY", "").strip()
+    if env_key:
+        return env_key
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if os.path.exists(SECRET_FILE):
+        with open(SECRET_FILE, "r", encoding="utf-8") as f:
+            gespeichert = f.read().strip()
+        if gespeichert:
+            return gespeichert
+    neu = secrets.token_hex(32)
+    with open(SECRET_FILE, "w", encoding="utf-8") as f:
+        f.write(neu)
+    os.chmod(SECRET_FILE, 0o600)
+    return neu
+
+
+app.secret_key = _secret_key()
+
+
+def csrf_token() -> str:
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_hex(16)
+        session["csrf_token"] = token
+    return token
+
+
+app.jinja_env.globals["csrf_token"] = csrf_token
+
+
+def aktueller_benutzer() -> dict | None:
+    benutzer_id = session.get("benutzer_id")
+    if not benutzer_id:
+        return None
+    benutzer = konto.finde_benutzer(benutzer_id)
+    if not benutzer or not benutzer.get("aktiv"):
+        return None
+    return benutzer
+
+
+@app.context_processor
+def vorlagen_werte():
+    benutzer = aktueller_benutzer()
+    return {
+        "aktueller_benutzer": benutzer,
+        "ist_admin": bool(benutzer and benutzer.get("rolle") == "admin"),
+        "aktuelle_seite": request.endpoint,
+    }
+
+
+def ist_uuid(wert: str) -> bool:
+    return bool(wert and UUID_RE.fullmatch(wert))
+
+
+def foto_verzeichnis(id_: str) -> str:
+    if not ist_uuid(id_):
+        raise ValueError("Ungültige Kennung.")
+    pfad = os.path.realpath(os.path.join(FOTOS_DIR, id_))
+    wurzel = os.path.realpath(FOTOS_DIR)
+    if pfad != wurzel and not pfad.startswith(wurzel + os.sep):
+        raise ValueError("Ungültiger Fotopfad.")
+    return pfad
+
+
+@contextmanager
+def daten_sperre():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(LOCK_FILE, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
 def load_data() -> dict:
     if not os.path.exists(DATA_FILE):
-        os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
+        os.makedirs(DATA_DIR, exist_ok=True)
         data = {"saatgut": []}
         save_data(data)
         return data
     with open(DATA_FILE, "r", encoding="utf-8") as f:
         data = json.load(f)
-    for e in data.get("saatgut", []):
-        e.setdefault("fotos", [])
+    if not isinstance(data, dict):
+        data = {"saatgut": []}
+    data.setdefault("saatgut", [])
+    for eintrag in data["saatgut"]:
+        eintrag.setdefault("fotos", [])
+        eintrag.setdefault("verbrauch", [])
+        eintrag.setdefault("sorte", "")
+        eintrag.setdefault("herkunft", "")
+        eintrag.setdefault("notizen", "")
     return data
 
 
 def save_data(data: dict) -> None:
-    dir_ = os.path.dirname(DATA_FILE)
-    fd, tmp_path = tempfile.mkstemp(dir=dir_, suffix=".tmp")
+    os.makedirs(DATA_DIR, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=DATA_DIR, suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         os.replace(tmp_path, DATA_FILE)
     except Exception:
-        os.unlink(tmp_path)
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
         raise
 
 
+def load_entwuerfe() -> dict:
+    if not os.path.exists(DRAFT_FILE):
+        return {}
+    with open(DRAFT_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data if isinstance(data, dict) else {}
+
+
+def save_entwuerfe(data: dict) -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=DATA_DIR, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, DRAFT_FILE)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def merke_entwurf(foto_id: str) -> None:
+    entwuerfe = load_entwuerfe()
+    entwuerfe[foto_id] = datetime.now().isoformat(timespec="seconds")
+    save_entwuerfe(entwuerfe)
+
+
+def vergiss_entwurf(foto_id: str) -> None:
+    entwuerfe = load_entwuerfe()
+    if foto_id in entwuerfe:
+        del entwuerfe[foto_id]
+        save_entwuerfe(entwuerfe)
+
+
+def loesche_foto_ordner(id_: str) -> None:
+    try:
+        pfad = foto_verzeichnis(id_)
+    except ValueError:
+        return
+    if os.path.isdir(pfad):
+        shutil.rmtree(pfad)
+
+
+def bereinige_alte_entwuerfe() -> None:
+    grenze = datetime.now() - timedelta(hours=24)
+    entwuerfe = load_entwuerfe()
+    data = load_data()
+    bekannte_ids = {e.get("id") for e in data.get("saatgut", [])}
+    geblieben = {}
+    for foto_id, zeit in entwuerfe.items():
+        try:
+            angelegt = datetime.fromisoformat(zeit)
+        except ValueError:
+            angelegt = datetime.min
+        if foto_id in bekannte_ids or angelegt >= grenze:
+            geblieben[foto_id] = zeit
+            continue
+        loesche_foto_ordner(foto_id)
+    if geblieben != entwuerfe:
+        save_entwuerfe(geblieben)
+
+
 def find_by_id(liste: list, id_: str) -> dict | None:
-    return next((e for e in liste if e["id"] == id_), None)
+    return next((e for e in liste if e.get("id") == id_), None)
 
 
 def berechne_verbleibend(eintrag: dict) -> float:
-    verbraucht = sum(v["menge"] for v in eintrag.get("verbrauch", []))
-    return eintrag["menge"] - verbraucht
+    verbraucht = sum(float(v.get("menge", 0)) for v in eintrag.get("verbrauch", []))
+    return round(float(eintrag["menge"]) - verbraucht, 4)
 
 
 def ist_niedrig(eintrag: dict) -> bool:
-    verbleibend = berechne_verbleibend(eintrag)
-    return verbleibend <= 0.2 * eintrag["menge"]
+    menge = float(eintrag["menge"])
+    if menge <= 0:
+        return True
+    return berechne_verbleibend(eintrag) <= 0.2 * menge
 
 
 def ist_abgelaufen(eintrag: dict) -> bool:
-    if not eintrag.get("ablaufdatum"):
+    ablauf = eintrag.get("ablaufdatum") or ""
+    if not MONAT_RE.fullmatch(ablauf):
         return False
+    return ablauf < date.today().strftime("%Y-%m")
+
+
+def parse_menge(roh: str) -> float:
+    menge = float(roh.replace(",", "."))
+    if menge != menge or menge in (float("inf"), float("-inf")):
+        raise ValueError("Menge muss eine Zahl sein.")
+    return round(menge, 4)
+
+
+def pruefe_stammdaten(form) -> tuple[dict | None, str | None]:
+    name = form.get("name", "").strip()
+    menge_str = form.get("menge", "").strip()
+    einheit = form.get("einheit", "").strip()
+    if not name or not menge_str or not einheit:
+        return None, "Name, Menge und Einheit sind Pflichtfelder."
+    if einheit not in EINHEITEN:
+        return None, "Bitte eine der Einheiten g, Stück, ml oder Pkg wählen."
     try:
-        return eintrag["ablaufdatum"] < date.today().strftime("%Y-%m")
-    except Exception:
-        return False
+        menge = parse_menge(menge_str)
+    except ValueError:
+        return None, "Menge muss eine Zahl sein."
+    if menge <= 0:
+        return None, "Menge muss größer als 0 sein."
+    ablauf_roh = form.get("ablaufdatum", "").strip()
+    if ablauf_roh and not MONAT_RE.fullmatch(ablauf_roh):
+        return None, "Ablaufdatum bitte als Monat und Jahr angeben."
+    return {
+        "name": name,
+        "sorte": form.get("sorte", "").strip(),
+        "menge": menge,
+        "einheit": einheit,
+        "ablaufdatum": ablauf_roh or None,
+        "herkunft": form.get("herkunft", "").strip(),
+        "notizen": form.get("notizen", "").strip(),
+    }, None
+
+
+def bild_ausrichten(quelle) -> Image.Image:
+    try:
+        bild = Image.open(quelle)
+        bild.load()
+    except (UnidentifiedImageError, OSError) as exc:
+        raise ValueError("Die Datei ist kein lesbares Bild.") from exc
+    bild = ImageOps.exif_transpose(bild)
+    if bild.mode != "RGB":
+        bild = bild.convert("RGB")
+    return bild
+
+
+def bild_oeffnen(quelle) -> Image.Image:
+    bild = bild_ausrichten(quelle)
+    bild.thumbnail((1600, 1600))
+    return bild
+
+
+def speichere_upload(datei, id_: str, seite: str) -> str:
+    if seite not in ("vorne", "hinten"):
+        raise ValueError("Ungültige Seite.")
+    if not datei or not datei.filename:
+        raise ValueError("Keine Datei ausgewählt.")
+    ext = os.path.splitext(datei.filename)[1].lower()
+    if ext not in ALLOWED_EXTENSIONS:
+        raise ValueError("Nur JPG, PNG und WebP sind erlaubt.")
+    bild = bild_oeffnen(datei.stream)
+    zielverz = foto_verzeichnis(id_)
+    os.makedirs(zielverz, exist_ok=True)
+    for vorhanden in os.listdir(zielverz):
+        if vorhanden.startswith(seite):
+            os.remove(os.path.join(zielverz, vorhanden))
+    dateiname = f"{seite}.jpg"
+    bild.save(os.path.join(zielverz, dateiname), "JPEG", quality=85, optimize=True)
+    return f"fotos/{id_}/{dateiname}"
+
+
+def fotos_aus_ordner(id_: str, zeitpunkt: str) -> list:
+    fotos = []
+    try:
+        ordner = foto_verzeichnis(id_)
+    except ValueError:
+        return fotos
+    if not os.path.isdir(ordner):
+        return fotos
+    for filename in sorted(os.listdir(ordner)):
+        ext = os.path.splitext(filename)[1].lower()
+        if ext not in ALLOWED_EXTENSIONS and ext != ".jpg":
+            continue
+        if not (filename.startswith("vorne") or filename.startswith("hinten")):
+            continue
+        seite = "vorne" if filename.startswith("vorne") else "hinten"
+        fotos.append({
+            "seite": seite,
+            "dateiname": f"fotos/{id_}/{filename}",
+            "hochgeladen_am": zeitpunkt,
+        })
+    return fotos
+
+
+def ocr_text_von_pfad(pfad: str) -> str:
+    import pytesseract
+
+    bild = bild_ausrichten(pfad)
+    texte = [pytesseract.image_to_string(bild, lang="deu")]
+    breite, hoehe = bild.size
+    unten = bild.crop((0, int(hoehe * 0.72), breite, hoehe))
+    texte.append(pytesseract.image_to_string(unten, lang="deu"))
+    datum = bild.crop((int(breite * 0.28), int(hoehe * 0.80), int(breite * 0.82), int(hoehe * 0.98)))
+    texte.append(pytesseract.image_to_string(datum, lang="deu", config="--psm 6"))
+    return "\n".join(teil for teil in texte if teil.strip())
+
+
+def _zeilen(text: str) -> list[str]:
+    zeilen = []
+    for roh in text.splitlines():
+        zeile = re.sub(r"\s+", " ", roh).strip(" -_|")
+        if len(zeile) < 3:
+            continue
+        buchstaben = sum(ch.isalpha() for ch in zeile)
+        if buchstaben < 3 or buchstaben / max(len(zeile), 1) < 0.45:
+            continue
+        zeilen.append(zeile)
+    return zeilen
+
+
+def _ziffern_fuer_datum(text: str) -> str:
+    return (
+        text.replace("O", "0")
+        .replace("o", "0")
+        .replace("I", "1")
+        .replace("l", "1")
+    )
+
+
+def extrahiere_ablaufdatum(text: str) -> str:
+    suchtext = _ziffern_fuer_datum(text)
+    muster = [
+        r"(?:haltbar\s*bis|mindestens\s*haltbar(?:\s*bis)?)\s*[:\s]*?(0?[1-9]|1[0-2])\s*[./-]\s*(20\d{2})",
+        r"\b(0?[1-9]|1[0-2])\s*[./]\s*(20\d{2})\b",
+        r"\b(0?[1-9]|[12]\d|3[01])\s*[./]\s*(0?[1-9]|1[0-2])\s*[./]\s*(20\d{2})\b",
+    ]
+    for index, pattern in enumerate(muster):
+        treffer = re.search(pattern, suchtext, flags=re.IGNORECASE)
+        if not treffer:
+            continue
+        if index < 2:
+            monat = int(treffer.group(1))
+            jahr = treffer.group(2)
+        else:
+            monat = int(treffer.group(2))
+            jahr = treffer.group(3)
+        if 1 <= monat <= 12:
+            return f"{jahr}-{monat:02d}"
+    return ""
+
+
+def analysiere_text(text: str) -> dict:
+    zeilen = _zeilen(text)
+    herkunft = ""
+    klein = text.lower()
+    for marke in MARKEN:
+        if marke.strip() and marke.strip() in klein:
+            herkunft = marke.strip().title() if marke.strip() != "gardenline" else "GARDENLINE"
+            if marke.strip() == "quedlinburger":
+                herkunft = "Quedlinburger"
+            break
+    # Die Marke steht oft nur im Logo und wird nicht zuverlässig gelesen.
+    # Deshalb nur bekannte Markennamen übernehmen, keine beliebige erste Zeile.
+
+    name = ""
+    sorte = ""
+    ignorieren = re.compile(
+        r"preisgruppe|saatgut|reicht für|haltbar|aussaat|pflege|ernte|keimzeit|wirtschaftsjahr|verschließung",
+        flags=re.IGNORECASE,
+    )
+    for zeile in zeilen:
+        if herkunft and herkunft.lower() in zeile.lower() and len(zeile) <= len(herkunft) + 4:
+            continue
+        if ignorieren.search(zeile) or re.search(r"\d", zeile):
+            continue
+        if not name:
+            name = zeile.split("|")[0].strip(" xX_.")
+            continue
+        if not sorte and zeile.lower() != name.lower():
+            sorte = zeile.split("|")[0].strip(" xX_.")
+            break
+    # Eine kurze Pflanzenzeile ist ein besserer Name als die Sortenzeile darunter.
+    for zeile in zeilen:
+        knapp = zeile.split("|")[0].strip(" xX_.")
+        if ignorieren.search(knapp) or "-" in knapp:
+            continue
+        if herkunft and knapp.lower() == herkunft.lower():
+            continue
+        if 3 <= len(knapp) <= 32 and " " not in knapp and knapp[:1].isupper():
+            if name and name.lower() != knapp.lower() and ("-" in name or "/" in name):
+                sorte = name.split("|")[0].strip(" xX_.")
+            name = knapp
+            break
+    if sorte.lower() == name.lower():
+        sorte = ""
+    if sorte:
+        buchstaben = sum(ch.isalpha() for ch in sorte)
+        if buchstaben < 4 or buchstaben / max(len(sorte), 1) < 0.6:
+            sorte = ""
+    return {
+        "name": name,
+        "sorte": sorte,
+        "herkunft": herkunft,
+        "ablaufdatum": extrahiere_ablaufdatum(text),
+    }
+
+
+KI_PROMPT = (
+    "Du analysierst das Foto einer Saattüte. "
+    "Extrahiere folgende Felder als JSON-Objekt:\n"
+    "- name: Pflanzenname (z.B. \"Tomate\", \"Basilikum\")\n"
+    "- sorte: Sortenbezeichnung (leer wenn nicht vorhanden)\n"
+    "- herkunft: Marke oder Hersteller\n"
+    "- ablaufdatum: Ablaufdatum im Format YYYY-MM (leer wenn nicht erkennbar)\n"
+    "- menge: Menge als Zahl ohne Einheit (leer wenn nicht erkennbar)\n"
+    "- einheit: genau einer dieser Werte: g / Stück / ml / Pkg (leer wenn unklar)\n\n"
+    "Antworte nur mit dem JSON-Objekt, keine Erklärungen."
+)
+
+
+def _json_aus_antwort(text: str) -> dict:
+    text = text.strip()
+    text = re.sub(r"^```[a-z]*\n?", "", text)
+    text = re.sub(r"\n?```$", "", text)
+    daten = json.loads(text)
+    if not isinstance(daten, dict):
+        raise ValueError("Die KI-Antwort ist kein Objekt.")
+    return daten
+
+
+def ki_bilder_lesen(bild_pfade: list[str]) -> dict:
+    import base64
+    import urllib.error
+    import urllib.request
+
+    zugang = konto.ki_zugang()
+    if not zugang["schluessel"]:
+        raise RuntimeError("fehlt")
+    bilder = []
+    for pfad in bild_pfade:
+        with open(pfad, "rb") as f:
+            bilder.append(base64.standard_b64encode(f.read()).decode("utf-8"))
+
+    if zugang["anbieter"] == "anthropic":
+        import anthropic
+
+        inhalt = []
+        for bild_b64 in bilder:
+            inhalt.append({
+                "type": "image",
+                "source": {"type": "base64", "media_type": "image/jpeg", "data": bild_b64},
+            })
+        inhalt.append({"type": "text", "text": KI_PROMPT})
+        client = anthropic.Anthropic(api_key=zugang["schluessel"])
+        antwort = client.messages.create(
+            model=zugang["modell"],
+            max_tokens=512,
+            messages=[{"role": "user", "content": inhalt}],
+        )
+        return _json_aus_antwort(antwort.content[0].text)
+
+    inhalt = [{"type": "text", "text": KI_PROMPT}]
+    for bild_b64 in bilder:
+        inhalt.append({
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{bild_b64}"},
+        })
+    if zugang["anbieter"] == "openai":
+        url = "https://api.openai.com/v1/chat/completions"
+    elif zugang["anbieter"] == "openrouter":
+        url = "https://openrouter.ai/api/v1/chat/completions"
+    else:
+        raise RuntimeError("unbekannt")
+    nutzlast = json.dumps({
+        "model": zugang["modell"],
+        "max_tokens": 512,
+        "messages": [{"role": "user", "content": inhalt}],
+    }).encode("utf-8")
+    headers = {
+        "Authorization": f"Bearer {zugang['schluessel']}",
+        "Content-Type": "application/json",
+    }
+    if zugang["anbieter"] == "openrouter":
+        headers["X-Title"] = "Saatverwaltung"
+    anfrage = urllib.request.Request(url, data=nutzlast, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(anfrage, timeout=60) as antwort:
+            koerper = json.loads(antwort.read().decode("utf-8"))
+    except urllib.error.URLError as exc:
+        raise RuntimeError("netz") from exc
+    text = koerper["choices"][0]["message"]["content"]
+    return _json_aus_antwort(text)
+
+
+def anreichern(eintrag: dict) -> dict:
+    return {
+        **eintrag,
+        "verbleibend": berechne_verbleibend(eintrag),
+        "niedrig": ist_niedrig(eintrag),
+        "abgelaufen": ist_abgelaufen(eintrag),
+    }
+
+
+def login_erforderlich(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if not aktueller_benutzer():
+            if request.path.startswith("/saatgut/") and request.method == "POST":
+                return jsonify({"error": "Bitte zuerst anmelden."}), 401
+            return redirect(url_for("anmelden", next=request.path))
+        return view(*args, **kwargs)
+
+    return wrapper
+
+
+def admin_erforderlich(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        benutzer = aktueller_benutzer()
+        if not benutzer:
+            return redirect(url_for("anmelden", next=request.path))
+        if benutzer.get("rolle") != "admin":
+            flash("Dafür fehlen die Rechte.", "danger")
+            return redirect(url_for("bestand"))
+        return view(*args, **kwargs)
+
+    return wrapper
+
+
+def _bearer_token() -> str:
+    kopf = request.headers.get("Authorization", "")
+    if kopf.lower().startswith("bearer "):
+        return kopf[7:].strip()
+    return ""
+
+
+@app.before_request
+def vor_jeder_anfrage():
+    if request.endpoint == "static":
+        return None
+    if request.path.startswith("/api/"):
+        if not konto.hat_benutzer():
+            return jsonify({"error": "Zuerst einen Administrator anlegen."}), 503
+        benutzer = konto.benutzer_fuer_token(_bearer_token())
+        if not benutzer:
+            return jsonify({"error": "API-Token fehlt oder ist ungültig."}), 401
+        request.api_benutzer = benutzer
+        return None
+    if not konto.hat_benutzer():
+        if request.endpoint != "einrichten":
+            return redirect(url_for("einrichten"))
+    elif request.endpoint not in ("anmelden", "einrichten") and not aktueller_benutzer():
+        return redirect(url_for("anmelden", next=request.path))
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        token = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
+        if not token or token != session.get("csrf_token"):
+            if request.path in ("/saatgut/ocr", "/saatgut/ki") or request.path.endswith("/ocr"):
+                return jsonify({"error": "Die Sitzung ist abgelaufen. Bitte die Seite neu laden."}), 400
+            abort(400)
+    return None
+
+
+@app.route("/einrichten", methods=["GET", "POST"])
+def einrichten():
+    if konto.hat_benutzer():
+        return redirect(url_for("anmelden"))
+    if request.method == "POST":
+        token = request.form.get("csrf_token")
+        if not token or token != session.get("csrf_token"):
+            abort(400)
+        with daten_sperre():
+            if konto.hat_benutzer():
+                return redirect(url_for("anmelden"))
+            eintrag, fehler = konto.benutzer_anlegen(
+                request.form.get("benutzername", ""),
+                request.form.get("passwort", ""),
+                "admin",
+            )
+        if fehler:
+            flash(fehler, "danger")
+            return render_template("einrichten.html")
+        session["benutzer_id"] = eintrag["id"]
+        flash("Administrator angelegt.", "success")
+        return redirect(url_for("bestand"))
+    return render_template("einrichten.html")
+
+
+@app.route("/anmelden", methods=["GET", "POST"])
+def anmelden():
+    if not konto.hat_benutzer():
+        return redirect(url_for("einrichten"))
+    if aktueller_benutzer():
+        return redirect(url_for("bestand"))
+    if request.method == "POST":
+        token = request.form.get("csrf_token")
+        if not token or token != session.get("csrf_token"):
+            abort(400)
+        eintrag = konto.anmelden(request.form.get("benutzername", ""), request.form.get("passwort", ""))
+        if eintrag:
+            session["benutzer_id"] = eintrag["id"]
+            ziel = request.args.get("next") or url_for("bestand")
+            if not ziel.startswith("/") or ziel.startswith("//"):
+                ziel = url_for("bestand")
+            return redirect(ziel)
+        flash("Benutzername oder Passwort stimmt nicht.", "danger")
+    return render_template("anmelden.html")
+
+
+@app.route("/abmelden", methods=["POST"])
+def abmelden():
+    session.pop("benutzer_id", None)
+    flash("Abgemeldet.", "success")
+    return redirect(url_for("anmelden"))
 
 
 def migriere_ablaufdaten() -> None:
-    """Normalisiert alle Ablaufdaten im JSON auf YYYY-MM Format."""
-    data = load_data()
-    geaendert = False
-    for eintrag in data.get("saatgut", []):
-        raw = eintrag.get("ablaufdatum")
-        if not raw:
-            continue
-        if re.fullmatch(r"\d{4}-\d{2}", raw):
-            continue
-        m = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", raw)
-        if m:
-            eintrag["ablaufdatum"] = f"{m.group(1)}-{m.group(2)}"
+    with daten_sperre():
+        data = load_data()
+        geaendert = False
+        for eintrag in data.get("saatgut", []):
+            raw = eintrag.get("ablaufdatum")
+            if not raw:
+                continue
+            if MONAT_RE.fullmatch(str(raw)):
+                continue
+            treffer = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", str(raw))
+            if treffer and MONAT_RE.fullmatch(f"{treffer.group(1)}-{treffer.group(2)}"):
+                eintrag["ablaufdatum"] = f"{treffer.group(1)}-{treffer.group(2)}"
+                geaendert = True
+                continue
+            treffer = re.fullmatch(r"\d{2}\.(\d{2})\.(\d{4})(?:-\d{2})?", str(raw))
+            if treffer:
+                eintrag["ablaufdatum"] = f"{treffer.group(2)}-{treffer.group(1)}"
+                geaendert = True
+                continue
+            eintrag["ablaufdatum"] = None
             geaendert = True
-            continue
-        m = re.fullmatch(r"\d{2}\.(\d{2})\.(\d{4})(?:-\d{2})?", raw)
-        if m:
-            eintrag["ablaufdatum"] = f"{m.group(2)}-{m.group(1)}"
-            geaendert = True
-            continue
-        eintrag["ablaufdatum"] = None
-        geaendert = True
-    if geaendert:
-        save_data(data)
+        if geaendert:
+            save_data(data)
+        bereinige_alte_entwuerfe()
 
 
 migriere_ablaufdaten()
 
-# --- Routen ---
 
 @app.route("/")
 def index():
@@ -100,34 +708,54 @@ def index():
 
 
 @app.route("/bestand")
+@login_erforderlich
 def bestand():
     data = load_data()
     suche = request.args.get("suche", "").strip().lower()
     filter_status = request.args.get("filter_status", "alle")
+    if filter_status not in ("alle", "abgelaufen", "niedrig"):
+        filter_status = "alle"
     eintraege = data["saatgut"]
     if suche:
         eintraege = [
             e for e in eintraege
-            if suche in e["name"].lower() or suche in e.get("sorte", "").lower()
+            if suche in e.get("name", "").lower()
+            or suche in e.get("sorte", "").lower()
+            or suche in e.get("herkunft", "").lower()
+            or suche in e.get("notizen", "").lower()
         ]
     if filter_status == "abgelaufen":
         eintraege = [e for e in eintraege if ist_abgelaufen(e)]
     elif filter_status == "niedrig":
         eintraege = [e for e in eintraege if ist_niedrig(e)]
-    eintraege_angereichert = []
-    for e in eintraege:
-        verbleibend = berechne_verbleibend(e)
-        eintraege_angereichert.append({
-            **e,
-            "verbleibend": verbleibend,
-            "niedrig": ist_niedrig(e),
-            "abgelaufen": ist_abgelaufen(e),
-        })
-    return render_template("index.html", eintraege=eintraege_angereichert, suche=suche,
-                           filter_status=filter_status)
+    alle = data["saatgut"]
+    return render_template(
+        "index.html",
+        eintraege=[anreichern(e) for e in eintraege],
+        suche=request.args.get("suche", "").strip(),
+        filter_status=filter_status,
+        anzahl=len(alle),
+        anzahl_abgelaufen=sum(1 for e in alle if ist_abgelaufen(e)),
+        anzahl_niedrig=sum(1 for e in alle if ist_niedrig(e)),
+    )
+
+
+def formular_neu(eintrag, foto_id="", batch="0", batch_count=0, fehler=None):
+    if fehler:
+        flash(fehler, "danger")
+    return render_template(
+        "saatgut_form.html",
+        eintrag=eintrag,
+        modus="neu",
+        foto_id=foto_id,
+        batch=batch,
+        batch_count=batch_count,
+        form_action=url_for("saatgut_neu"),
+    )
 
 
 @app.route("/saatgut/neu", methods=["GET", "POST"])
+@login_erforderlich
 def saatgut_neu():
     if request.method == "POST":
         foto_id = request.form.get("foto_id", "").strip()
@@ -136,453 +764,451 @@ def saatgut_neu():
             batch_count = int(request.form.get("batch_count", "0"))
         except ValueError:
             batch_count = 0
-        name = request.form.get("name", "").strip()
-        menge_str = request.form.get("menge", "").strip()
-        einheit = request.form.get("einheit", "").strip()
-        if not name or not menge_str or not einheit:
-            flash("Name, Menge und Einheit sind Pflichtfelder.", "danger")
-            return render_template("saatgut_form.html", eintrag=request.form, modus="neu",
-                                   foto_id=foto_id, batch=batch, batch_count=batch_count,
-                                   form_action=url_for("saatgut_neu"))
-        try:
-            menge = float(menge_str.replace(",", "."))
-        except ValueError:
-            flash("Menge muss eine Zahl sein.", "danger")
-            return render_template("saatgut_form.html", eintrag=request.form, modus="neu",
-                                   foto_id=foto_id, batch=batch, batch_count=batch_count,
-                                   form_action=url_for("saatgut_neu"))
-        ablaufdatum_raw = request.form.get("ablaufdatum", "").strip()
-        ablaufdatum = ablaufdatum_raw if ablaufdatum_raw else None
+        felder, fehler = pruefe_stammdaten(request.form)
+        if fehler:
+            return formular_neu(request.form, foto_id, batch, batch_count, fehler)
+        if foto_id and not ist_uuid(foto_id):
+            return formular_neu(request.form, "", batch, batch_count, "Die Foto-Kennung ist ungültig.")
         jetzt = datetime.now().isoformat(timespec="seconds")
-        entry_id = foto_id if foto_id else str(uuid.uuid4())
-        fotos = []
-        if foto_id:
-            foto_dir = os.path.join(FOTOS_DIR, foto_id)
-            if os.path.isdir(foto_dir):
-                for filename in sorted(os.listdir(foto_dir)):
-                    ext = os.path.splitext(filename)[1].lower()
-                    if ext in ALLOWED_EXTENSIONS:
-                        seite = "vorne" if filename.startswith("vorne") else "hinten"
-                        fotos.append({
-                            "seite": seite,
-                            "dateiname": f"fotos/{foto_id}/{filename}",
-                            "hochgeladen_am": jetzt,
-                        })
-        eintrag = {
-            "id": entry_id,
-            "name": name,
-            "sorte": request.form.get("sorte", "").strip(),
-            "menge": menge,
-            "einheit": einheit,
-            "ablaufdatum": ablaufdatum,
-            "herkunft": request.form.get("herkunft", "").strip(),
-            "notizen": request.form.get("notizen", "").strip(),
-            "erstellt_am": jetzt,
-            "geaendert_am": jetzt,
-            "verbrauch": [],
-            "fotos": fotos,
-        }
-        data = load_data()
-        data["saatgut"].append(eintrag)
-        save_data(data)
+        with daten_sperre():
+            data = load_data()
+            entry_id = foto_id if foto_id else str(uuid.uuid4())
+            if find_by_id(data["saatgut"], entry_id):
+                return formular_neu(request.form, foto_id, batch, batch_count, "Diese Kennung ist schon vergeben.")
+            eintrag = {
+                "id": entry_id,
+                **felder,
+                "erstellt_am": jetzt,
+                "geaendert_am": jetzt,
+                "verbrauch": [],
+                "fotos": fotos_aus_ordner(foto_id, jetzt) if foto_id else [],
+            }
+            data["saatgut"].append(eintrag)
+            save_data(data)
+            if foto_id:
+                vergiss_entwurf(foto_id)
         if batch == "1":
             new_count = batch_count + 1
-            flash(f"Eintrag {new_count} gespeichert – weiter mit nächstem oder Fertig drücken.", "success")
+            flash(f"Eintrag {new_count} gespeichert. Weiter mit dem nächsten Tütchen oder Fertig.", "success")
             return redirect(url_for("saatgut_neu", batch=1, count=new_count))
-        flash(f'"{name}" wurde erfasst.', "success")
-        return redirect(url_for("bestand"))
+        flash(f'"{felder["name"]}" wurde erfasst.', "success")
+        return redirect(url_for("saatgut_detail", id_=eintrag["id"]))
     batch = request.args.get("batch", "0")
     try:
         batch_count = int(request.args.get("count", "0"))
     except ValueError:
         batch_count = 0
-    return render_template("saatgut_form.html", eintrag={}, modus="neu",
-                           batch=batch, batch_count=batch_count)
+    return render_template(
+        "saatgut_form.html",
+        eintrag={},
+        modus="neu",
+        batch=batch,
+        batch_count=batch_count,
+        foto_id="",
+    )
 
 
-@app.route("/saatgut/<id_>/bearbeiten", methods=["GET", "POST"])
-def saatgut_bearbeiten(id_):
-    data = load_data()
-    eintrag = find_by_id(data["saatgut"], id_)
+@app.route("/saatgut/<id_>")
+@login_erforderlich
+def saatgut_detail(id_):
+    if not ist_uuid(id_):
+        flash("Saatgut nicht gefunden.", "danger")
+        return redirect(url_for("bestand"))
+    eintrag = find_by_id(load_data()["saatgut"], id_)
     if eintrag is None:
         flash("Saatgut nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
-    if request.method == "POST":
-        name = request.form.get("name", "").strip()
-        menge_str = request.form.get("menge", "").strip()
-        einheit = request.form.get("einheit", "").strip()
-        if not name or not menge_str or not einheit:
-            flash("Name, Menge und Einheit sind Pflichtfelder.", "danger")
-            return render_template("saatgut_form.html", eintrag={**eintrag, **request.form}, modus="bearbeiten")
-        try:
-            menge = float(menge_str.replace(",", "."))
-        except ValueError:
-            flash("Menge muss eine Zahl sein.", "danger")
-            return render_template("saatgut_form.html", eintrag={**eintrag, **request.form}, modus="bearbeiten")
-        eintrag["name"] = name
-        eintrag["sorte"] = request.form.get("sorte", "").strip()
-        eintrag["menge"] = menge
-        eintrag["einheit"] = einheit
-        ablaufdatum_raw = request.form.get("ablaufdatum", "").strip()
-        eintrag["ablaufdatum"] = ablaufdatum_raw if ablaufdatum_raw else None
-        eintrag["herkunft"] = request.form.get("herkunft", "").strip()
-        eintrag["notizen"] = request.form.get("notizen", "").strip()
-        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        save_data(data)
-        flash(f'"{name}" wurde aktualisiert.', "success")
+    return render_template("detail.html", eintrag=anreichern(eintrag))
+
+
+@app.route("/saatgut/<id_>/bearbeiten", methods=["GET", "POST"])
+@login_erforderlich
+def saatgut_bearbeiten(id_):
+    if not ist_uuid(id_):
+        flash("Saatgut nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            flash("Saatgut nicht gefunden.", "danger")
+            return redirect(url_for("bestand"))
+        if request.method == "POST":
+            felder, fehler = pruefe_stammdaten(request.form)
+            if fehler:
+                flash(fehler, "danger")
+                return render_template(
+                    "saatgut_form.html",
+                    eintrag={**eintrag, **request.form},
+                    modus="bearbeiten",
+                )
+            verbraucht = sum(float(v.get("menge", 0)) for v in eintrag.get("verbrauch", []))
+            if felder["menge"] + 1e-9 < verbraucht:
+                flash(
+                    f"Die Menge darf nicht unter dem schon gebuchten Verbrauch von {verbraucht:g} {eintrag['einheit']} liegen.",
+                    "danger",
+                )
+                return render_template(
+                    "saatgut_form.html",
+                    eintrag={**eintrag, **request.form},
+                    modus="bearbeiten",
+                )
+            eintrag.update(felder)
+            eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+            save_data(data)
+            flash(f'"{felder["name"]}" wurde aktualisiert.', "success")
+            return redirect(url_for("saatgut_detail", id_=id_))
     return render_template("saatgut_form.html", eintrag=eintrag, modus="bearbeiten")
 
 
 @app.route("/saatgut/<id_>/loeschen", methods=["POST"])
+@login_erforderlich
 def saatgut_loeschen(id_):
-    data = load_data()
-    eintrag = find_by_id(data["saatgut"], id_)
-    if eintrag is None:
+    if not ist_uuid(id_):
         flash("Saatgut nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
-    data["saatgut"] = [e for e in data["saatgut"] if e["id"] != id_]
-    save_data(data)
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            flash("Saatgut nicht gefunden.", "danger")
+            return redirect(url_for("bestand"))
+        data["saatgut"] = [e for e in data["saatgut"] if e["id"] != id_]
+        save_data(data)
+        loesche_foto_ordner(id_)
+        vergiss_entwurf(id_)
     flash(f'"{eintrag["name"]}" wurde gelöscht.', "success")
     return redirect(url_for("bestand"))
 
 
 @app.route("/saatgut/<id_>/verbrauch", methods=["GET", "POST"])
+@login_erforderlich
 def verbrauch_buchen(id_):
-    data = load_data()
-    eintrag = find_by_id(data["saatgut"], id_)
-    if eintrag is None:
+    if not ist_uuid(id_):
         flash("Saatgut nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
-    verbleibend = berechne_verbleibend(eintrag)
-    if request.method == "POST":
-        datum = request.form.get("datum", "").strip()
-        menge_str = request.form.get("menge", "").strip()
-        zweck = request.form.get("zweck", "").strip()
-        if not datum or not menge_str:
-            flash("Datum und Menge sind Pflichtfelder.", "danger")
-            return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend,
-                                   today=date.today().isoformat())
-        try:
-            menge = float(menge_str.replace(",", "."))
-        except ValueError:
-            flash("Menge muss eine Zahl sein.", "danger")
-            return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend,
-                                   today=date.today().isoformat())
-        if menge <= 0:
-            flash("Menge muss größer als 0 sein.", "danger")
-            return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend,
-                                   today=date.today().isoformat())
-        if menge > verbleibend:
-            flash(f"Menge überschreitet die verbleibende Menge ({verbleibend} {eintrag['einheit']}).", "danger")
-            return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend,
-                                   today=date.today().isoformat())
-        eintrag.setdefault("verbrauch", []).append({
-            "datum": datum,
-            "menge": menge,
-            "zweck": zweck,
-        })
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            flash("Saatgut nicht gefunden.", "danger")
+            return redirect(url_for("bestand"))
+        verbleibend = berechne_verbleibend(eintrag)
+        if request.method == "POST":
+            datum = request.form.get("datum", "").strip()
+            menge_str = request.form.get("menge", "").strip()
+            zweck = request.form.get("zweck", "").strip()
+            if not datum or not menge_str or not DATUM_RE.fullmatch(datum):
+                flash("Datum und Menge sind Pflichtfelder.", "danger")
+                return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend, today=date.today().isoformat())
+            try:
+                datetime.strptime(datum, "%Y-%m-%d")
+                menge = parse_menge(menge_str)
+            except ValueError:
+                flash("Menge und Datum müssen gültig sein.", "danger")
+                return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend, today=date.today().isoformat())
+            if menge <= 0:
+                flash("Menge muss größer als 0 sein.", "danger")
+                return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend, today=date.today().isoformat())
+            if menge > verbleibend + 1e-9:
+                flash(f"Menge überschreitet die verbleibende Menge ({verbleibend:g} {eintrag['einheit']}).", "danger")
+                return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend, today=date.today().isoformat())
+            eintrag.setdefault("verbrauch", []).append({
+                "id": str(uuid.uuid4()),
+                "datum": datum,
+                "menge": menge,
+                "zweck": zweck,
+            })
+            eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+            save_data(data)
+            flash(f"Verbrauch von {menge:g} {eintrag['einheit']} wurde gebucht.", "success")
+            return redirect(url_for("verbrauch_buchen", id_=id_))
+    # Alte Buchungen ohne eigene Kennung nachziehen, damit sie korrigierbar sind.
+    geaendert = False
+    for buchung in eintrag.get("verbrauch", []):
+        if not buchung.get("id"):
+            buchung["id"] = str(uuid.uuid4())
+            geaendert = True
+    if geaendert:
+        with daten_sperre():
+            data = load_data()
+            aktuell = find_by_id(data["saatgut"], id_)
+            if aktuell:
+                for buchung in aktuell.get("verbrauch", []):
+                    if not buchung.get("id"):
+                        buchung["id"] = str(uuid.uuid4())
+                save_data(data)
+                eintrag = aktuell
+                verbleibend = berechne_verbleibend(eintrag)
+    return render_template(
+        "verbrauch_form.html",
+        eintrag=eintrag,
+        verbleibend=verbleibend,
+        today=date.today().isoformat(),
+    )
+
+
+@app.route("/saatgut/<id_>/verbrauch/<buchung_id>/loeschen", methods=["POST"])
+@login_erforderlich
+def verbrauch_loeschen(id_, buchung_id):
+    if not ist_uuid(id_) or not ist_uuid(buchung_id):
+        flash("Buchung nicht gefunden.", "danger")
+        return redirect(url_for("bestand"))
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            flash("Saatgut nicht gefunden.", "danger")
+            return redirect(url_for("bestand"))
+        vorher = len(eintrag.get("verbrauch", []))
+        eintrag["verbrauch"] = [v for v in eintrag.get("verbrauch", []) if v.get("id") != buchung_id]
+        if len(eintrag["verbrauch"]) == vorher:
+            flash("Buchung nicht gefunden.", "danger")
+            return redirect(url_for("verbrauch_buchen", id_=id_))
         eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
         save_data(data)
-        flash(f"Verbrauch von {menge} {eintrag['einheit']} wurde gebucht.", "success")
-        return redirect(url_for("bestand"))
-    return render_template("verbrauch_form.html", eintrag=eintrag, verbleibend=verbleibend,
-                           today=date.today().isoformat())
+    flash("Die Verbrauchsbuchung wurde zurückgenommen.", "success")
+    return redirect(url_for("verbrauch_buchen", id_=id_))
 
 
 @app.route("/saatgut/<id_>/fotos", methods=["GET", "POST"])
+@login_erforderlich
 def fotos_verwalten(id_):
-    data = load_data()
-    eintrag = find_by_id(data["saatgut"], id_)
-    if eintrag is None:
+    if not ist_uuid(id_):
         flash("Saatgut nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
-    if request.method == "POST":
-        seite = request.form.get("seite", "").strip()
-        if seite not in ("vorne", "hinten"):
-            flash("Ungültige Seite.", "danger")
-            return redirect(url_for("fotos_verwalten", id_=id_))
-        datei = request.files.get("foto")
-        if not datei or datei.filename == "":
-            flash("Keine Datei ausgewählt.", "danger")
-            return redirect(url_for("fotos_verwalten", id_=id_))
-        ext = os.path.splitext(datei.filename)[1].lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            flash("Nur JPG, PNG und WebP sind erlaubt.", "danger")
-            return redirect(url_for("fotos_verwalten", id_=id_))
-        zielverz = os.path.join(FOTOS_DIR, id_)
-        os.makedirs(zielverz, exist_ok=True)
-        dateiname = f"{seite}.jpg" if ext in (".jpg", ".jpeg") else f"{seite}{ext}"
-        zielpfad = os.path.join(zielverz, dateiname)
-        datei.save(zielpfad)
-        rel_pfad = f"fotos/{id_}/{dateiname}"
-        fotos = eintrag.setdefault("fotos", [])
-        fotos[:] = [f for f in fotos if f["seite"] != seite]
-        fotos.append({
-            "seite": seite,
-            "dateiname": rel_pfad,
-            "hochgeladen_am": datetime.now().isoformat(timespec="seconds"),
-        })
-        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        save_data(data)
-        flash(f"Foto ({seite}) wurde hochgeladen.", "success")
-        return redirect(url_for("fotos_verwalten", id_=id_))
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            flash("Saatgut nicht gefunden.", "danger")
+            return redirect(url_for("bestand"))
+        if request.method == "POST":
+            seite = request.form.get("seite", "").strip()
+            try:
+                rel_pfad = speichere_upload(request.files.get("foto"), id_, seite)
+            except ValueError as exc:
+                flash(str(exc), "danger")
+                return redirect(request.referrer or url_for("fotos_verwalten", id_=id_))
+            fotos = eintrag.setdefault("fotos", [])
+            fotos[:] = [f for f in fotos if f.get("seite") != seite]
+            fotos.append({
+                "seite": seite,
+                "dateiname": rel_pfad,
+                "hochgeladen_am": datetime.now().isoformat(timespec="seconds"),
+            })
+            eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+            save_data(data)
+            flash(f"Foto ({seite}) wurde hochgeladen.", "success")
+            ziel = request.form.get("weiter") or url_for("fotos_verwalten", id_=id_)
+            if not str(ziel).startswith("/") or str(ziel).startswith("//"):
+                ziel = url_for("fotos_verwalten", id_=id_)
+            return redirect(ziel)
     return render_template("fotos_form.html", eintrag=eintrag)
 
 
 @app.route("/saatgut/<id_>/fotos/<seite>/loeschen", methods=["POST"])
+@login_erforderlich
 def foto_loeschen(id_, seite):
-    data = load_data()
-    eintrag = find_by_id(data["saatgut"], id_)
-    if eintrag is None:
-        flash("Saatgut nicht gefunden.", "danger")
+    if not ist_uuid(id_) or seite not in ("vorne", "hinten"):
+        flash("Foto nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
-    fotos = eintrag.get("fotos", [])
-    foto = next((f for f in fotos if f["seite"] == seite), None)
-    if foto:
-        dateipfad = os.path.join(os.path.dirname(__file__), "static", foto["dateiname"])
-        if os.path.exists(dateipfad):
-            os.remove(dateipfad)
-        eintrag["fotos"] = [f for f in fotos if f["seite"] != seite]
-        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        save_data(data)
-        flash(f"Foto ({seite}) wurde gelöscht.", "success")
-    return redirect(url_for("fotos_verwalten", id_=id_))
-
-
-@app.route("/saatgut/<id_>/fotos/analysieren", methods=["POST"])
-def fotos_analysieren(id_):
-    data = load_data()
-    eintrag = find_by_id(data["saatgut"], id_)
-    if eintrag is None:
-        flash("Saatgut nicht gefunden.", "danger")
-        return redirect(url_for("bestand"))
-    try:
-        import pytesseract
-        from PIL import Image
-    except ImportError:
-        flash("Tesseract/pytesseract ist nicht installiert. Bitte 'pip install pytesseract Pillow' und 'sudo apt install tesseract-ocr tesseract-ocr-deu' ausführen.", "danger")
-        return redirect(url_for("fotos_verwalten", id_=id_))
-
-    fotos = eintrag.get("fotos", [])
-    if not fotos:
-        flash("Keine Fotos vorhanden für OCR-Analyse.", "danger")
-        return redirect(url_for("fotos_verwalten", id_=id_))
-
-    rohtext_teile = []
-    for foto in fotos:
-        pfad = os.path.join(os.path.dirname(__file__), "static", foto["dateiname"])
-        if os.path.exists(pfad):
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            flash("Saatgut nicht gefunden.", "danger")
+            return redirect(url_for("bestand"))
+        fotos = eintrag.get("fotos", [])
+        foto = next((f for f in fotos if f.get("seite") == seite), None)
+        if foto:
+            dateiname = os.path.basename(foto.get("dateiname", ""))
             try:
-                img = Image.open(pfad)
-                text = pytesseract.image_to_string(img, lang="deu")
-                rohtext_teile.append(text)
-            except Exception as e:
-                flash(f"OCR-Fehler bei {foto['seite']}: {e}", "warning")
+                dateipfad = os.path.join(foto_verzeichnis(id_), dateiname)
+            except ValueError:
+                dateipfad = ""
+            if dateipfad and os.path.isfile(dateipfad):
+                os.remove(dateipfad)
+            eintrag["fotos"] = [f for f in fotos if f.get("seite") != seite]
+            eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+            save_data(data)
+            flash(f"Foto ({seite}) wurde gelöscht.", "success")
+    ziel = request.form.get("weiter") or url_for("fotos_verwalten", id_=id_)
+    if not str(ziel).startswith("/") or str(ziel).startswith("//"):
+        ziel = url_for("fotos_verwalten", id_=id_)
+    return redirect(ziel)
 
-    if not rohtext_teile:
-        flash("OCR konnte keinen Text erkennen.", "danger")
-        return redirect(url_for("fotos_verwalten", id_=id_))
 
-    rohtext = "\n".join(rohtext_teile)
-    zeilen = [z.strip() for z in rohtext.splitlines() if z.strip()]
+def _ocr_vorschlaege(pfade: list[str]) -> tuple[dict, str, str | None]:
+    try:
+        import pytesseract  # noqa: F401
+    except ImportError:
+        return {}, "", "Die Texterkennung ist nicht installiert."
+    teile = []
+    fehler = None
+    for pfad in pfade:
+        if not os.path.isfile(pfad):
+            continue
+        try:
+            teile.append(ocr_text_von_pfad(pfad))
+        except Exception:
+            fehler = "Ein Foto konnte nicht gelesen werden."
+    rohtext = "\n".join(t for t in teile if t.strip())
+    if not rohtext.strip():
+        return {}, "", fehler or "Es wurde kein Text erkannt."
+    return analysiere_text(rohtext), rohtext, fehler
 
-    # Ablaufdatum extrahieren (YYYY-MM für type="month")
-    ablaufdatum = ""
-    for m in re.finditer(r"(\d{2})[./](\d{4})", rohtext):
-        ablaufdatum = f"{m.group(2)}-{m.group(1)}"
-        break
-    if not ablaufdatum:
-        for m in re.finditer(r"(\d{2})[./](\d{2})[./](\d{4})", rohtext):
-            ablaufdatum = f"{m.group(3)}-{m.group(2)}"
-            break
 
-    # Herkunft: erste Zeile als Markenname-Kandidat
-    herkunft = zeilen[0] if zeilen else eintrag.get("herkunft", "")
+@app.route("/saatgut/<id_>/ocr", methods=["POST"])
+@login_erforderlich
+def fotos_ocr(id_):
+    if not ist_uuid(id_):
+        return jsonify({"error": "Saatgut nicht gefunden."}), 404
+    eintrag = find_by_id(load_data()["saatgut"], id_)
+    if eintrag is None:
+        return jsonify({"error": "Saatgut nicht gefunden."}), 404
+    pfade = []
+    for foto in eintrag.get("fotos", []):
+        dateiname = os.path.basename(foto.get("dateiname", ""))
+        try:
+            pfade.append(os.path.join(foto_verzeichnis(id_), dateiname))
+        except ValueError:
+            continue
+    if not pfade:
+        return jsonify({"error": "Keine Fotos vorhanden."}), 400
+    vorschlag, rohtext, fehler = _ocr_vorschlaege(pfade)
+    if fehler and not rohtext:
+        return jsonify({"error": fehler}), 400
+    return jsonify({**vorschlag, "ocr_text": rohtext, "hinweis": fehler or ""})
 
-    # Name + Sorte: längster zusammenhängender Block
-    name = eintrag.get("name", "")
-    sorte = eintrag.get("sorte", "")
-    if len(zeilen) > 1:
-        name = zeilen[1]
-    if len(zeilen) > 2:
-        sorte = zeilen[2]
 
-    ablaufdatum_existing = eintrag.get("ablaufdatum", "") or ""
-    vorausgefuellt = {
-        **eintrag,
-        "name": name,
-        "sorte": sorte,
-        "ablaufdatum": ablaufdatum or ablaufdatum_existing,
-        "herkunft": herkunft,
+@app.route("/saatgut/ocr", methods=["POST"])
+@login_erforderlich
+def saatgut_ocr():
+    vorne = request.files.get("foto_vorne")
+    hinten = request.files.get("foto_hinten")
+    if (not vorne or not vorne.filename) and (not hinten or not hinten.filename):
+        return jsonify({"error": "Mindestens ein Foto erforderlich."}), 400
+    foto_id = request.form.get("foto_id", "").strip()
+    if foto_id and not ist_uuid(foto_id):
+        return jsonify({"error": "Die Foto-Kennung ist ungültig."}), 400
+    if not foto_id:
+        foto_id = str(uuid.uuid4())
+    gespeichert = []
+    try:
+        for seite, datei in (("vorne", vorne), ("hinten", hinten)):
+            if not datei or not datei.filename:
+                continue
+            rel = speichere_upload(datei, foto_id, seite)
+            gespeichert.append(os.path.join(BASE_DIR, "static", rel))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    with daten_sperre():
+        merke_entwurf(foto_id)
+    vorschlag, rohtext, fehler = _ocr_vorschlaege(gespeichert)
+    antwort = {
+        "foto_id": foto_id,
+        "name": vorschlag.get("name", ""),
+        "sorte": vorschlag.get("sorte", ""),
+        "herkunft": vorschlag.get("herkunft", ""),
+        "ablaufdatum": vorschlag.get("ablaufdatum", ""),
+        "ocr_text": rohtext,
+        "hinweis": fehler or "",
     }
-    return render_template(
-        "saatgut_form.html",
-        eintrag=vorausgefuellt,
-        modus="bearbeiten",
-        ocr_text=rohtext,
-        form_action=url_for("saatgut_bearbeiten", id_=id_),
-    )
+    if not rohtext:
+        antwort["hinweis"] = fehler or "Es wurde kein Text erkannt. Die Fotos sind gespeichert, die Felder kannst du selbst ausfüllen."
+    return jsonify(antwort)
+
+
+@app.route("/saatgut/ki", methods=["POST"])
+@login_erforderlich
+def saatgut_ki():
+    if not konto.ki_zugang()["schluessel"]:
+        return jsonify({"error": "Für die KI-Erkennung fehlt der Schlüssel. Bitte in den Einstellungen hinterlegen."}), 503
+
+    foto_id = request.form.get("foto_id", "").strip()
+    if foto_id and not ist_uuid(foto_id):
+        return jsonify({"error": "Die Foto-Kennung ist ungültig."}), 400
+    if not foto_id:
+        foto_id = str(uuid.uuid4())
+
+    try:
+        for seite, feld in (("vorne", "foto_vorne"), ("hinten", "foto_hinten")):
+            datei = request.files.get(feld)
+            if datei and datei.filename:
+                speichere_upload(datei, foto_id, seite)
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+    bild_pfade = []
+    try:
+        ordner = foto_verzeichnis(foto_id)
+    except ValueError:
+        return jsonify({"error": "Die Foto-Kennung ist ungültig."}), 400
+    if os.path.isdir(ordner):
+        for filename in sorted(os.listdir(ordner)):
+            if filename.startswith("vorne") or filename.startswith("hinten"):
+                bild_pfade.append(os.path.join(ordner, filename))
+    if not bild_pfade:
+        return jsonify({"error": "Keine Bilder vorhanden. Bitte zuerst Fotos hochladen."}), 400
+
+    with daten_sperre():
+        if find_by_id(load_data()["saatgut"], foto_id) is None:
+            merke_entwurf(foto_id)
+
+    try:
+        ki_daten = ki_bilder_lesen(bild_pfade)
+    except RuntimeError as exc:
+        if str(exc) == "fehlt":
+            return jsonify({"error": "Für die KI-Erkennung fehlt der Schlüssel. Bitte in den Einstellungen hinterlegen."}), 503
+        return jsonify({"error": "Die KI-Erkennung ist fehlgeschlagen. Bitte die Angaben selbst eintragen."}), 502
+    except Exception:
+        return jsonify({"error": "Die KI-Erkennung ist fehlgeschlagen. Bitte die Angaben selbst eintragen."}), 502
+
+    einheit = str(ki_daten.get("einheit", "") or "")
+    if einheit not in EINHEITEN:
+        einheit = ""
+    ablauf = str(ki_daten.get("ablaufdatum", "") or "")
+    if ablauf and not MONAT_RE.fullmatch(ablauf):
+        ablauf = ""
+    menge = ki_daten.get("menge", "")
+    try:
+        menge_text = "" if menge in ("", None) else f"{parse_menge(str(menge)):g}"
+        if menge_text and float(menge_text) <= 0:
+            menge_text = ""
+    except ValueError:
+        menge_text = ""
+    return jsonify({
+        "foto_id": foto_id,
+        "name": str(ki_daten.get("name", "") or ""),
+        "sorte": str(ki_daten.get("sorte", "") or ""),
+        "herkunft": str(ki_daten.get("herkunft", "") or ""),
+        "ablaufdatum": ablauf,
+        "menge": menge_text,
+        "einheit": einheit,
+    })
+
+
+@app.route("/saatgut/entwurf/<foto_id>/verwerfen", methods=["POST"])
+@login_erforderlich
+def entwurf_verwerfen(foto_id):
+    if not ist_uuid(foto_id):
+        return redirect(url_for("bestand"))
+    with daten_sperre():
+        if find_by_id(load_data()["saatgut"], foto_id) is None:
+            loesche_foto_ordner(foto_id)
+            vergiss_entwurf(foto_id)
+    return redirect(url_for("bestand"))
 
 
 @app.route("/saatgut/batch")
+@login_erforderlich
 def saatgut_batch():
     return render_template("batch_start.html")
 
 
-@app.route("/saatgut/ocr", methods=["POST"])
-def saatgut_ocr():
-    foto_id = str(uuid.uuid4())
-    vorne = request.files.get("foto_vorne")
-    hinten = request.files.get("foto_hinten")
-    if (not vorne or vorne.filename == "") and (not hinten or hinten.filename == ""):
-        return jsonify({"error": "Mindestens ein Foto erforderlich."}), 400
-
-    zielverz = os.path.join(FOTOS_DIR, foto_id)
-    os.makedirs(zielverz, exist_ok=True)
-    gespeicherte_pfade = []
-    for seite, datei in [("vorne", vorne), ("hinten", hinten)]:
-        if not datei or datei.filename == "":
-            continue
-        ext = os.path.splitext(datei.filename)[1].lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            ext = ".jpg"
-        dateiname = f"{seite}{ext}"
-        zielpfad = os.path.join(zielverz, dateiname)
-        datei.save(zielpfad)
-        gespeicherte_pfade.append(zielpfad)
-
-    name, sorte, herkunft, ablaufdatum, rohtext = "", "", "", "", ""
-    try:
-        import pytesseract
-        from PIL import Image
-        rohtext_teile = []
-        for pfad in gespeicherte_pfade:
-            try:
-                img = Image.open(pfad)
-                text = pytesseract.image_to_string(img, lang="deu")
-                rohtext_teile.append(text)
-            except Exception:
-                pass
-        if rohtext_teile:
-            rohtext = "\n".join(rohtext_teile)
-            zeilen = [z.strip() for z in rohtext.splitlines() if z.strip()]
-            for m in re.finditer(r"(\d{2})[./](\d{4})", rohtext):
-                ablaufdatum = f"{m.group(2)}-{m.group(1)}"
-                break
-            if not ablaufdatum:
-                for m in re.finditer(r"(\d{2})[./](\d{2})[./](\d{4})", rohtext):
-                    ablaufdatum = f"{m.group(3)}-{m.group(2)}"
-                    break
-            herkunft = zeilen[0] if zeilen else ""
-            if len(zeilen) > 1:
-                name = zeilen[1]
-            if len(zeilen) > 2:
-                sorte = zeilen[2]
-    except ImportError:
-        pass
-
-    return jsonify({
-        "foto_id": foto_id,
-        "name": name,
-        "sorte": sorte,
-        "herkunft": herkunft,
-        "ablaufdatum": ablaufdatum,
-        "ocr_text": rohtext,
-    })
-
-
-@app.route("/saatgut/ki", methods=["POST"])
-def saatgut_ki():
-    import base64
-    _key_file = os.path.join(os.path.dirname(__file__), ".env", "claude-key.txt")
-    try:
-        with open(_key_file, "r", encoding="utf-8") as _f:
-            api_key = _f.read().strip()
-    except FileNotFoundError:
-        api_key = ""
-    if not api_key:
-        return jsonify({"error": f"Kein API-Key gefunden. Bitte in {_key_file} eintragen."}), 503
-
-    foto_id = request.form.get("foto_id", "").strip() or str(uuid.uuid4())
-    vorne = request.files.get("foto_vorne")
-    hinten = request.files.get("foto_hinten")
-
-    zielverz = os.path.join(FOTOS_DIR, foto_id)
-    for seite, datei in [("vorne", vorne), ("hinten", hinten)]:
-        if not datei or datei.filename == "":
-            continue
-        ext = os.path.splitext(datei.filename)[1].lower()
-        if ext not in ALLOWED_EXTENSIONS:
-            ext = ".jpg"
-        os.makedirs(zielverz, exist_ok=True)
-        datei.save(os.path.join(zielverz, f"{seite}{ext}"))
-
-    bild_pfade = []
-    if os.path.isdir(zielverz):
-        for filename in sorted(os.listdir(zielverz)):
-            if os.path.splitext(filename)[1].lower() in ALLOWED_EXTENSIONS:
-                bild_pfade.append(os.path.join(zielverz, filename))
-
-    if not bild_pfade:
-        return jsonify({"error": "Keine Bilder vorhanden. Bitte zuerst Fotos hochladen."}), 400
-
-    try:
-        import anthropic
-    except ImportError:
-        return jsonify({"error": "anthropic-Paket nicht installiert. Bitte 'pip install anthropic' ausführen."}), 503
-
-    _MEDIA_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
-    inhalt = []
-    for pfad in bild_pfade:
-        with open(pfad, "rb") as f:
-            bild_b64 = base64.standard_b64encode(f.read()).decode("utf-8")
-        media_type = _MEDIA_TYPES.get(os.path.splitext(pfad)[1].lower(), "image/jpeg")
-        inhalt.append({
-            "type": "image",
-            "source": {"type": "base64", "media_type": media_type, "data": bild_b64},
-        })
-    inhalt.append({
-        "type": "text",
-        "text": (
-            "Du analysierst das Foto einer Saattüte. "
-            "Extrahiere folgende Felder als JSON-Objekt:\n"
-            "- name: Pflanzenname (z.B. \"Tomate\", \"Basilikum\")\n"
-            "- sorte: Sortenbezeichnung (leer wenn nicht vorhanden)\n"
-            "- herkunft: Marke oder Hersteller\n"
-            "- ablaufdatum: Ablaufdatum im Format YYYY-MM (leer wenn nicht erkennbar)\n"
-            "- menge: Menge als Zahl ohne Einheit (leer wenn nicht erkennbar)\n"
-            "- einheit: genau einer dieser Werte: g / Stück / ml / Pkg (leer wenn unklar)\n\n"
-            "Antworte nur mit dem JSON-Objekt, keine Erklärungen."
-        ),
-    })
-
-    try:
-        client = anthropic.Anthropic(api_key=api_key)
-        antwort = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=512,
-            messages=[{"role": "user", "content": inhalt}],
-        )
-        antwort_text = antwort.content[0].text.strip()
-        antwort_text = re.sub(r"^```[a-z]*\n?", "", antwort_text)
-        antwort_text = re.sub(r"\n?```$", "", antwort_text)
-        ki_daten = json.loads(antwort_text)
-    except Exception as e:
-        return jsonify({"error": f"KI-Fehler: {e}"}), 500
-
-    return jsonify({
-        "foto_id": foto_id,
-        "name": ki_daten.get("name", ""),
-        "sorte": ki_daten.get("sorte", ""),
-        "herkunft": ki_daten.get("herkunft", ""),
-        "ablaufdatum": ki_daten.get("ablaufdatum", ""),
-        "menge": str(ki_daten.get("menge", "")),
-        "einheit": ki_daten.get("einheit", ""),
-    })
-
-
 @app.route("/saatgut/neu/via-foto")
+@login_erforderlich
 def saatgut_neu_via_foto():
     batch = request.args.get("batch", "0")
     try:
@@ -594,5 +1220,332 @@ def saatgut_neu_via_foto():
     return redirect(url_for("saatgut_neu"))
 
 
+@app.route("/export")
+@login_erforderlich
+def exportieren():
+    puffer = io.BytesIO()
+    data = load_data()
+    with zipfile.ZipFile(puffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("saatgut.json", json.dumps(data, ensure_ascii=False, indent=2))
+        for eintrag in data.get("saatgut", []):
+            try:
+                ordner = foto_verzeichnis(eintrag["id"])
+            except (ValueError, KeyError):
+                continue
+            if not os.path.isdir(ordner):
+                continue
+            for filename in os.listdir(ordner):
+                pfad = os.path.join(ordner, filename)
+                if os.path.isfile(pfad):
+                    zf.write(pfad, f"fotos/{eintrag['id']}/{filename}")
+    puffer.seek(0)
+    name = f"saatverwaltung-{date.today().isoformat()}.zip"
+    return send_file(puffer, as_attachment=True, download_name=name, mimetype="application/zip")
+
+
+@app.route("/import", methods=["POST"])
+@login_erforderlich
+def importieren():
+    datei = request.files.get("sicherung")
+    if not datei or not datei.filename:
+        flash("Bitte eine Sicherungsdatei auswählen.", "danger")
+        return redirect(url_for("bestand"))
+    try:
+        with zipfile.ZipFile(io.BytesIO(datei.read())) as zf:
+            namen = zf.namelist()
+            if "saatgut.json" not in namen:
+                raise ValueError("In der Sicherung fehlt saatgut.json.")
+            roh = json.loads(zf.read("saatgut.json").decode("utf-8"))
+            if not isinstance(roh, dict) or not isinstance(roh.get("saatgut"), list):
+                raise ValueError("Die Sicherung hat ein unbekanntes Format.")
+            for eintrag in roh["saatgut"]:
+                if not ist_uuid(str(eintrag.get("id", ""))):
+                    raise ValueError("Die Sicherung enthält eine ungültige Kennung.")
+            with daten_sperre():
+                os.makedirs(BACKUP_DIR, exist_ok=True)
+                if os.path.exists(DATA_FILE):
+                    shutil.copy2(DATA_FILE, os.path.join(BACKUP_DIR, f"vor-import-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"))
+                for name in namen:
+                    if name == "saatgut.json" or name.endswith("/"):
+                        continue
+                    teile = name.split("/")
+                    if len(teile) != 3 or teile[0] != "fotos" or not ist_uuid(teile[1]):
+                        continue
+                    dateiname = os.path.basename(teile[2])
+                    if not dateiname or dateiname != teile[2]:
+                        continue
+                    ziel = os.path.join(foto_verzeichnis(teile[1]), dateiname)
+                    os.makedirs(os.path.dirname(ziel), exist_ok=True)
+                    with zf.open(name) as quelle, open(ziel, "wb") as ausgabe:
+                        shutil.copyfileobj(quelle, ausgabe)
+                save_data(roh)
+    except (zipfile.BadZipFile, ValueError, json.JSONDecodeError, KeyError):
+        flash("Die Sicherung konnte nicht gelesen werden.", "danger")
+        return redirect(url_for("bestand"))
+    flash("Die Sicherung wurde eingespielt.", "success")
+    return redirect(url_for("bestand"))
+
+
+def _api_eintrag(eintrag: dict) -> dict:
+    return anreichern(eintrag)
+
+
+def _als_formular(payload: dict) -> dict:
+    return {str(k): "" if v is None else str(v) for k, v in payload.items()}
+
+
+@app.route("/api/v1")
+def api_index():
+    return jsonify({
+        "name": "Saatverwaltung",
+        "hinweis": "Authorization: Bearer <token>",
+        "endpunkte": [
+            "GET /api/v1/saatgut",
+            "POST /api/v1/saatgut",
+            "GET /api/v1/saatgut/<id>",
+            "PATCH /api/v1/saatgut/<id>",
+            "DELETE /api/v1/saatgut/<id>",
+            "POST /api/v1/saatgut/<id>/verbrauch",
+            "GET /api/v1/ki",
+        ],
+    })
+
+
+@app.route("/api/v1/saatgut", methods=["GET", "POST"])
+def api_saatgut():
+    if request.method == "GET":
+        suche = request.args.get("suche", "").strip().lower()
+        eintraege = load_data()["saatgut"]
+        if suche:
+            eintraege = [
+                e for e in eintraege
+                if suche in e.get("name", "").lower()
+                or suche in e.get("sorte", "").lower()
+                or suche in e.get("herkunft", "").lower()
+                or suche in e.get("notizen", "").lower()
+            ]
+        return jsonify({"saatgut": [_api_eintrag(e) for e in eintraege]})
+    payload = request.get_json(silent=True) or {}
+    felder, fehler = pruefe_stammdaten(_als_formular(payload))
+    if fehler:
+        return jsonify({"error": fehler}), 400
+    jetzt = datetime.now().isoformat(timespec="seconds")
+    with daten_sperre():
+        data = load_data()
+        eintrag = {
+            "id": str(uuid.uuid4()),
+            **felder,
+            "erstellt_am": jetzt,
+            "geaendert_am": jetzt,
+            "verbrauch": [],
+            "fotos": [],
+        }
+        data["saatgut"].append(eintrag)
+        save_data(data)
+    return jsonify(_api_eintrag(eintrag)), 201
+
+
+@app.route("/api/v1/saatgut/<id_>", methods=["GET", "PATCH", "DELETE"])
+def api_saatgut_eintrag(id_):
+    if not ist_uuid(id_):
+        return jsonify({"error": "Saatgut nicht gefunden."}), 404
+    if request.method == "GET":
+        eintrag = find_by_id(load_data()["saatgut"], id_)
+        if eintrag is None:
+            return jsonify({"error": "Saatgut nicht gefunden."}), 404
+        return jsonify(_api_eintrag(eintrag))
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            return jsonify({"error": "Saatgut nicht gefunden."}), 404
+        if request.method == "DELETE":
+            data["saatgut"] = [e for e in data["saatgut"] if e["id"] != id_]
+            save_data(data)
+            loesche_foto_ordner(id_)
+            return jsonify({"ok": True})
+        payload = request.get_json(silent=True) or {}
+        zusammen = {
+            "name": payload.get("name", eintrag.get("name", "")),
+            "sorte": payload.get("sorte", eintrag.get("sorte", "")),
+            "menge": payload.get("menge", eintrag.get("menge", "")),
+            "einheit": payload.get("einheit", eintrag.get("einheit", "")),
+            "ablaufdatum": payload.get("ablaufdatum", eintrag.get("ablaufdatum") or ""),
+            "herkunft": payload.get("herkunft", eintrag.get("herkunft", "")),
+            "notizen": payload.get("notizen", eintrag.get("notizen", "")),
+        }
+        felder, fehler = pruefe_stammdaten(_als_formular(zusammen))
+        if fehler:
+            return jsonify({"error": fehler}), 400
+        verbraucht = sum(float(v.get("menge", 0)) for v in eintrag.get("verbrauch", []))
+        if felder["menge"] + 1e-9 < verbraucht:
+            return jsonify({"error": "Die Menge darf nicht unter dem schon gebuchten Verbrauch liegen."}), 400
+        eintrag.update(felder)
+        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        save_data(data)
+        return jsonify(_api_eintrag(eintrag))
+
+
+@app.route("/api/v1/saatgut/<id_>/verbrauch", methods=["POST"])
+def api_verbrauch(id_):
+    if not ist_uuid(id_):
+        return jsonify({"error": "Saatgut nicht gefunden."}), 404
+    payload = request.get_json(silent=True) or {}
+    datum = str(payload.get("datum", "")).strip()
+    zweck = str(payload.get("zweck", "")).strip()
+    try:
+        menge = parse_menge(str(payload.get("menge", "")))
+        datetime.strptime(datum, "%Y-%m-%d")
+    except ValueError:
+        return jsonify({"error": "Datum und Menge müssen gültig sein."}), 400
+    if menge <= 0:
+        return jsonify({"error": "Menge muss größer als 0 sein."}), 400
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            return jsonify({"error": "Saatgut nicht gefunden."}), 404
+        verbleibend = berechne_verbleibend(eintrag)
+        if menge > verbleibend + 1e-9:
+            return jsonify({"error": "Menge überschreitet die verbleibende Menge."}), 400
+        eintrag.setdefault("verbrauch", []).append({
+            "id": str(uuid.uuid4()),
+            "datum": datum,
+            "menge": menge,
+            "zweck": zweck,
+        })
+        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        save_data(data)
+        return jsonify(_api_eintrag(eintrag))
+
+
+@app.route("/api/v1/ki")
+def api_ki():
+    return jsonify(konto.einstellungen_oeffentlich())
+
+
+@app.route("/benutzer", methods=["GET", "POST"])
+@admin_erforderlich
+def benutzer_verwalten():
+    if request.method == "POST":
+        with daten_sperre():
+            _, fehler = konto.benutzer_anlegen(
+                request.form.get("benutzername", ""),
+                request.form.get("passwort", ""),
+                request.form.get("rolle", "nutzer"),
+            )
+        if fehler:
+            flash(fehler, "danger")
+        else:
+            flash("Benutzer angelegt.", "success")
+        return redirect(url_for("benutzer_verwalten"))
+    return render_template("benutzer.html", benutzer=konto.lade_benutzer())
+
+
+@app.route("/benutzer/<benutzer_id>/aktiv", methods=["POST"])
+@admin_erforderlich
+def benutzer_aktiv(benutzer_id):
+    aktiv = request.form.get("aktiv") == "1"
+    with daten_sperre():
+        liste = konto.lade_benutzer()
+        eintrag = next((b for b in liste if b.get("id") == benutzer_id), None)
+        if eintrag is None:
+            flash("Benutzer nicht gefunden.", "danger")
+            return redirect(url_for("benutzer_verwalten"))
+        if not aktiv and eintrag.get("rolle") == "admin" and len(konto.aktive_admins(liste)) <= 1:
+            flash("Der letzte Administrator kann nicht deaktiviert werden.", "danger")
+            return redirect(url_for("benutzer_verwalten"))
+        eintrag["aktiv"] = aktiv
+        konto.speichere_benutzer(liste)
+    flash("Benutzer aktualisiert.", "success")
+    return redirect(url_for("benutzer_verwalten"))
+
+
+@app.route("/benutzer/<benutzer_id>/passwort", methods=["POST"])
+@admin_erforderlich
+def benutzer_passwort(benutzer_id):
+    with daten_sperre():
+        fehler = konto.passwort_setzen(benutzer_id, request.form.get("passwort", ""))
+    flash(fehler or "Passwort gesetzt.", "danger" if fehler else "success")
+    return redirect(url_for("benutzer_verwalten"))
+
+
+@app.route("/konto", methods=["GET", "POST"])
+@login_erforderlich
+def konto_seite():
+    benutzer = aktueller_benutzer()
+    if request.method == "POST":
+        aktuell = request.form.get("aktuell", "")
+        neu = request.form.get("neu", "")
+        if not konto.anmelden(benutzer["benutzername"], aktuell):
+            flash("Das aktuelle Passwort stimmt nicht.", "danger")
+        else:
+            with daten_sperre():
+                fehler = konto.passwort_setzen(benutzer["id"], neu)
+            flash(fehler or "Passwort geändert.", "danger" if fehler else "success")
+        return redirect(url_for("konto_seite"))
+    return render_template("konto.html")
+
+
+@app.route("/token", methods=["GET", "POST"])
+@login_erforderlich
+def token_verwalten():
+    benutzer = aktueller_benutzer()
+    neuer_token = session.pop("neuer_token", None)
+    if request.method == "POST":
+        with daten_sperre():
+            roh, fehler = konto.token_anlegen(benutzer["id"], request.form.get("name", ""))
+        if fehler:
+            flash(fehler, "danger")
+            return redirect(url_for("token_verwalten"))
+        session["neuer_token"] = roh
+        return redirect(url_for("token_verwalten"))
+    tokens = konto.lade_tokens()
+    if benutzer.get("rolle") != "admin":
+        tokens = [t for t in tokens if t.get("benutzer_id") == benutzer["id"]]
+    namen = {b["id"]: b["benutzername"] for b in konto.lade_benutzer()}
+    return render_template("token.html", tokens=tokens, namen=namen, neuer_token=neuer_token)
+
+
+@app.route("/token/<token_id>/widerrufen", methods=["POST"])
+@login_erforderlich
+def token_widerrufen(token_id):
+    with daten_sperre():
+        ok = konto.token_widerrufen(token_id, aktueller_benutzer())
+    flash("Token widerrufen." if ok else "Token nicht gefunden.", "success" if ok else "danger")
+    return redirect(url_for("token_verwalten"))
+
+
+@app.route("/einstellungen", methods=["GET", "POST"])
+@admin_erforderlich
+def einstellungen():
+    if request.method == "POST":
+        anbieter = request.form.get("anbieter", "anthropic")
+        if anbieter not in konto.ANBIETER:
+            flash("Unbekannter Anbieter.", "danger")
+            return redirect(url_for("einstellungen"))
+        with daten_sperre():
+            data = konto.lade_einstellungen()
+            data["anbieter"] = anbieter
+            for kennung in konto.ANBIETER:
+                modell = request.form.get(f"modell_{kennung}", "").strip()
+                if modell:
+                    data["modelle"][kennung] = modell
+                if request.form.get(f"loeschen_{kennung}") == "1":
+                    data.get("schluessel", {}).pop(kennung, None)
+                    continue
+                wert = request.form.get(f"schluessel_{kennung}", "").strip()
+                if wert:
+                    data["schluessel"][kennung] = konto._fernet().encrypt(wert.encode("utf-8")).decode("ascii")
+            konto.speichere_einstellungen(data)
+        flash("Einstellungen gespeichert.", "success")
+        return redirect(url_for("einstellungen"))
+    return render_template(
+        "einstellungen.html",
+        einstellungen=konto.einstellungen_oeffentlich(),
+        anbieter=konto.ANBIETER,
+    )
+
+
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    app.run(host="127.0.0.1", port=8765, debug=False)

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Anmelden – Saatverwaltung{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="auth-panel">
+    <p class="lead-text mb-1">Willkommen zurück</p>
+    <h1 class="seitentitel mb-3">Anmelden</h1>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3">
+        <label for="benutzername" class="form-label">Benutzername</label>
+        <input type="text" id="benutzername" name="benutzername" class="form-control" required autofocus>
+      </div>
+      <div class="mb-3">
+        <label for="passwort" class="form-label">Passwort</label>
+        <input type="password" id="passwort" name="passwort" class="form-control" required>
+      </div>
+      <button class="btn btn-success" type="submit">Anmelden</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

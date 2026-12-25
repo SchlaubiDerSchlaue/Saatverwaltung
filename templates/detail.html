@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block title %}{{ eintrag.name }} – Saatverwaltung{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between align-items-start gap-2 mb-3 kopfzeile">
+  <div>
+    <p class="lead-text mb-1">{{ eintrag.sorte or "Ohne Sortenangabe" }}</p>
+    <h1 class="seitentitel">{{ eintrag.name }}</h1>
+    <div class="mt-2">
+      {% if eintrag.abgelaufen %}
+        <span class="badge badge-status abgelaufen">Abgelaufen</span>
+      {% elif eintrag.niedrig %}
+        <span class="badge badge-status niedrig">Niedriger Bestand</span>
+      {% else %}
+        <span class="badge badge-status gueltig">Im Bestand</span>
+      {% endif %}
+    </div>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-success" href="{{ url_for('verbrauch_buchen', id_=eintrag.id) }}">Verbrauch</a>
+    <a class="btn btn-outline-secondary" href="{{ url_for('saatgut_bearbeiten', id_=eintrag.id) }}">Bearbeiten</a>
+    <a class="btn btn-outline-secondary" href="{{ url_for('fotos_verwalten', id_=eintrag.id) }}">Fotos</a>
+    <a class="btn btn-outline-secondary" href="{{ url_for('bestand') }}">Zurück</a>
+  </div>
+</div>
+
+{% if eintrag.abgelaufen %}
+  <div class="alert alert-danger">Dieses Tütchen ist abgelaufen. Der Ablaufmonat {{ eintrag.ablaufdatum }} ist vorbei.</div>
+{% elif eintrag.niedrig %}
+  <div class="alert alert-warning">Der Bestand ist niedrig.</div>
+{% endif %}
+
+<div class="row g-3 mb-4">
+  <div class="col-md-6">
+    <dl class="row mb-0 detail-liste panel p-3">
+      <dt class="col-5">Verbleibend</dt>
+      <dd class="col-7"><strong>{{ "%.2f"|format(eintrag.verbleibend) }} {{ eintrag.einheit }}</strong></dd>
+      <dt class="col-5">Ausgangsmenge</dt>
+      <dd class="col-7">{{ "%.2f"|format(eintrag.menge) }} {{ eintrag.einheit }}</dd>
+      <dt class="col-5">Ablaufmonat</dt>
+      <dd class="col-7">{{ eintrag.ablaufdatum or "–" }}{% if eintrag.ablaufdatum %} <span class="text-muted">gültig bis Monatsende</span>{% endif %}</dd>
+      <dt class="col-5">Herkunft</dt>
+      <dd class="col-7">{{ eintrag.herkunft or "–" }}</dd>
+      <dt class="col-5">Notizen</dt>
+      <dd class="col-7">{{ eintrag.notizen or "–" }}</dd>
+    </dl>
+  </div>
+  <div class="col-md-6">
+    <div class="row g-2">
+      {% for seite in ["vorne", "hinten"] %}
+      {% set foto = eintrag.fotos | selectattr("seite", "equalto", seite) | first | default(none) %}
+      <div class="col-6">
+        <div class="card foto-karte h-100">
+          <div class="card-header">{{ "Vorderseite" if seite == "vorne" else "Rückseite" }}</div>
+          <div class="card-body">
+            {% if foto %}
+              <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}">
+            {% else %}
+              <p class="text-muted mb-0">Kein Foto.</p>
+            {% endif %}
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<h2 class="h5">Verbrauch</h2>
+{% if eintrag.verbrauch %}
+<div class="panel table-responsive">
+  <table class="table table-sm">
+    <thead><tr><th>Datum</th><th>Menge</th><th>Zweck</th></tr></thead>
+    <tbody>
+      {% for v in eintrag.verbrauch | reverse %}
+      <tr>
+        <td>{{ v.datum }}</td>
+        <td>{{ v.menge }} {{ eintrag.einheit }}</td>
+        <td>{{ v.zweck or "–" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="panel leerzustand">
+  <p class="text-muted mb-0">Noch kein Verbrauch gebucht.</p>
+</div>
+{% endif %}
+{% endblock %}

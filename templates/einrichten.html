@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Einrichten – Saatverwaltung{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="auth-panel">
+    <p class="lead-text mb-1">Erster Start</p>
+    <h1 class="seitentitel mb-3">Administrator anlegen</h1>
+    <p class="lead-text">Danach können weitere Benutzer, API-Token und KI-Zugänge dazukommen.</p>
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3">
+        <label for="benutzername" class="form-label">Benutzername</label>
+        <input type="text" id="benutzername" name="benutzername" class="form-control" required autofocus>
+      </div>
+      <div class="mb-3">
+        <label for="passwort" class="form-label">Passwort</label>
+        <input type="password" id="passwort" name="passwort" class="form-control" required minlength="8">
+        <div class="form-text">Mindestens 8 Zeichen.</div>
+      </div>
+      <button class="btn btn-success" type="submit">Anlegen und anmelden</button>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -1,5 +1,6 @@
 flask>=3.1
 anthropic
+cryptography>=42
 
 # OCR (optional) – zusätzlich: sudo apt install tesseract-ocr tesseract-ocr-deu
 Pillow>=10.0

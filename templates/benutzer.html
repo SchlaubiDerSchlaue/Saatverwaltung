@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Benutzer – Saatverwaltung{% endblock %}
+{% block content %}
+<div class="mb-4 kopfzeile">
+  <p class="lead-text mb-1">Zugang</p>
+  <h1 class="seitentitel">Benutzer</h1>
+  <p class="lead-text mt-2 mb-0">Alle angemeldeten Benutzer sehen denselben Saatgutbestand. Administratoren verwalten zusätzlich Benutzer und KI-Zugänge.</p>
+</div>
+
+<div class="panel table-responsive mb-4">
+  <table class="table align-middle">
+    <thead>
+      <tr><th>Name</th><th>Rolle</th><th>Status</th><th>Passwort neu setzen</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for b in benutzer %}
+      <tr>
+        <td><strong>{{ b.benutzername }}</strong></td>
+        <td>{{ "Administrator" if b.rolle == "admin" else "Benutzer" }}</td>
+        <td>
+          {% if b.aktiv %}
+            <span class="badge badge-status gueltig">aktiv</span>
+          {% else %}
+            <span class="badge badge-status leer">deaktiviert</span>
+          {% endif %}
+        </td>
+        <td>
+          <form method="post" action="{{ url_for('benutzer_passwort', benutzer_id=b.id) }}" class="d-flex gap-1">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="password" name="passwort" class="form-control form-control-sm" minlength="8" required placeholder="Neues Passwort">
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Setzen</button>
+          </form>
+        </td>
+        <td>
+          <form method="post" action="{{ url_for('benutzer_aktiv', benutzer_id=b.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="aktiv" value="{{ '0' if b.aktiv else '1' }}">
+            <button class="btn btn-sm {{ 'btn-outline-danger' if b.aktiv else 'btn-outline-success' }}" type="submit">
+              {{ "Deaktivieren" if b.aktiv else "Aktivieren" }}
+            </button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="formular-panel">
+  <h2 class="h5 mb-3">Benutzer anlegen</h2>
+  <form method="post" class="row g-2 align-items-end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-3">
+      <label class="form-label" for="benutzername">Benutzername</label>
+      <input class="form-control" id="benutzername" name="benutzername" required>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="passwort">Passwort</label>
+      <input class="form-control" id="passwort" name="passwort" type="password" minlength="8" required>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="rolle">Rolle</label>
+      <select class="form-select" id="rolle" name="rolle">
+        <option value="nutzer">Benutzer</option>
+        <option value="admin">Administrator</option>
+      </select>
+    </div>
+    <div class="col-md-3">
+      <button class="btn btn-success" type="submit">Anlegen</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

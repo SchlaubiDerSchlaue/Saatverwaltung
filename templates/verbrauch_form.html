@@ -3,65 +3,72 @@
 
 {% block content %}
 <div class="row justify-content-center">
-  <div class="col-md-6">
-    <h1 class="h3 mb-1">Verbrauch buchen</h1>
-    <p class="text-muted mb-4">{{ eintrag.name }}{% if eintrag.sorte %} – {{ eintrag.sorte }}{% endif %}</p>
+  <div class="col-md-7 col-lg-6">
+    <div class="mb-4">
+      <p class="lead-text mb-1"><a href="{{ url_for('saatgut_detail', id_=eintrag.id) }}">{{ eintrag.name }}</a>{% if eintrag.sorte %} · {{ eintrag.sorte }}{% endif %}</p>
+      <h1 class="seitentitel">Verbrauch buchen</h1>
+    </div>
 
-    <div class="alert alert-secondary">
-      Verbleibende Menge: <strong>{{ "%.2f"|format(verbleibend) }} {{ eintrag.einheit }}</strong>
+    <div class="panel p-3 mb-3 mengenstand">
+      <span class="text-muted">Verbleibende Menge</span>
+      <strong>{{ "%.2f"|format(verbleibend) }} {{ eintrag.einheit }}</strong>
     </div>
 
     {% if verbleibend <= 0 %}
       <div class="alert alert-danger">Kein Bestand mehr vorhanden.</div>
-      <a href="{{ url_for('bestand') }}" class="btn btn-outline-secondary">Zurück</a>
+      <a href="{{ url_for('saatgut_detail', id_=eintrag.id) }}" class="btn btn-outline-secondary">Zurück</a>
     {% else %}
-    <form method="post">
+    <form method="post" class="formular-panel" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div class="mb-3">
         <label for="datum" class="form-label">Datum <span class="text-danger">*</span></label>
-        <input type="date" id="datum" name="datum" class="form-control" required
-               value="{{ today }}">
+        <input type="date" id="datum" name="datum" class="form-control" required value="{{ today }}">
       </div>
-
       <div class="mb-3">
         <label for="menge" class="form-label">Menge <span class="text-danger">*</span></label>
         <div class="input-group">
-          <input type="number" id="menge" name="menge" class="form-control" required
-                 step="0.01" min="0.01" max="{{ verbleibend }}">
+          <input type="number" id="menge" name="menge" class="form-control" required step="0.01">
           <span class="input-group-text">{{ eintrag.einheit }}</span>
         </div>
         <div class="form-text">Maximal {{ "%.2f"|format(verbleibend) }} {{ eintrag.einheit }}</div>
       </div>
-
       <div class="mb-3">
         <label for="zweck" class="form-label">Zweck</label>
-        <input type="text" id="zweck" name="zweck" class="form-control"
-               placeholder="z. B. Aussaat Frühbeet">
+        <input type="text" id="zweck" name="zweck" class="form-control" placeholder="z. B. Aussaat Frühbeet">
       </div>
-
       <div class="d-flex gap-2">
-        <button type="submit" class="btn btn-primary">Verbrauch buchen</button>
-        <a href="{{ url_for('bestand') }}" class="btn btn-outline-secondary">Abbrechen</a>
+        <button type="submit" class="btn btn-success">Verbrauch buchen</button>
+        <a href="{{ url_for('saatgut_detail', id_=eintrag.id) }}" class="btn btn-outline-secondary">Abbrechen</a>
       </div>
     </form>
     {% endif %}
 
     {% if eintrag.verbrauch %}
-    <hr class="mt-5">
-    <h2 class="h5 mb-3">Verbrauchshistorie</h2>
-    <table class="table table-sm">
-      <thead>
-        <tr><th>Datum</th><th>Menge</th><th>Zweck</th></tr>
-      </thead>
-      <tbody>
-        {% for v in eintrag.verbrauch | reverse %}
-        <tr>
-          <td>{{ v.datum }}</td>
-          <td>{{ v.menge }} {{ eintrag.einheit }}</td>
-          <td>{{ v.zweck or "–" }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+    <h2 class="h5 mt-5 mb-3">Verbrauchshistorie</h2>
+    <div class="panel table-responsive">
+      <table class="table table-sm align-middle">
+        <thead>
+          <tr><th>Datum</th><th>Menge</th><th>Zweck</th><th></th></tr>
+        </thead>
+        <tbody>
+          {% for v in eintrag.verbrauch | reverse %}
+          <tr>
+            <td>{{ v.datum }}</td>
+            <td>{{ v.menge }} {{ eintrag.einheit }}</td>
+            <td>{{ v.zweck or "–" }}</td>
+            <td>
+              {% if v.id %}
+              <form method="post" action="{{ url_for('verbrauch_loeschen', id_=eintrag.id, buchung_id=v.id) }}" data-confirm="Diese Buchung zurücknehmen?">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="btn btn-sm btn-outline-danger" type="submit">Zurücknehmen</button>
+              </form>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% endif %}
   </div>
 </div>

@@ -4,43 +4,35 @@
 {% block content %}
 <div class="row justify-content-center">
   <div class="col-md-8">
-    <h1 class="h3 mb-4">Fotos: {{ eintrag.name }}{% if eintrag.sorte %} – {{ eintrag.sorte }}{% endif %}</h1>
-
-    {% set hat_fotos = eintrag.fotos | length > 0 %}
+    <div class="mb-4 kopfzeile">
+      <p class="lead-text mb-1"><a href="{{ url_for('saatgut_detail', id_=eintrag.id) }}">{{ eintrag.name }}</a>{% if eintrag.sorte %} · {{ eintrag.sorte }}{% endif %}</p>
+      <h1 class="seitentitel">Fotos</h1>
+    </div>
 
     <div class="row g-4 mb-4">
       {% for seite in ["vorne", "hinten"] %}
       {% set foto = eintrag.fotos | selectattr("seite", "equalto", seite) | first | default(none) %}
       <div class="col-md-6">
-        <div class="card h-100">
-          <div class="card-header fw-bold">
-            {{ "Vorderseite" if seite == "vorne" else "Rückseite" }}
-          </div>
+        <div class="card foto-karte h-100">
+          <div class="card-header">{{ "Vorderseite" if seite == "vorne" else "Rückseite" }}</div>
           <div class="card-body">
             {% if foto %}
-              <img src="{{ url_for('static', filename=foto.dateiname) }}"
-                   alt="Foto {{ seite }}"
-                   class="img-fluid mb-2"
-                   style="max-width: 300px; display: block;">
+              <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}" class="mb-2">
               <p class="text-muted small mb-2">Hochgeladen: {{ foto.hochgeladen_am }}</p>
-              <form method="post" action="{{ url_for('foto_loeschen', id_=eintrag.id, seite=seite) }}"
-                    onsubmit="return confirm('Foto ({{ seite }}) wirklich löschen?')">
+              <form method="post" action="{{ url_for('foto_loeschen', id_=eintrag.id, seite=seite) }}" data-confirm="Foto wirklich löschen?">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit" class="btn btn-sm btn-outline-danger mb-3">Löschen</button>
               </form>
             {% else %}
               <p class="text-muted mb-3">Kein Foto vorhanden.</p>
             {% endif %}
-
-            <form method="post" action="{{ url_for('fotos_verwalten', id_=eintrag.id) }}"
-                  enctype="multipart/form-data">
+            <form method="post" action="{{ url_for('fotos_verwalten', id_=eintrag.id) }}" enctype="multipart/form-data">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <input type="hidden" name="seite" value="{{ seite }}">
               <div class="mb-2">
-                <input type="file" name="foto" class="form-control"
-                       accept="image/*" capture="environment" required>
+                <input type="file" name="foto" class="form-control" accept="image/jpeg,image/png,image/webp" required aria-label="Foto auswählen">
               </div>
-              <button type="submit" class="btn btn-sm btn-success">
-                {{ "Ersetzen" if foto else "Hochladen" }}
-              </button>
+              <button type="submit" class="btn btn-sm btn-success">{{ "Ersetzen" if foto else "Hochladen" }}</button>
             </form>
           </div>
         </div>
@@ -49,14 +41,8 @@
     </div>
 
     <div class="d-flex gap-2 flex-wrap">
-      {% if hat_fotos %}
-      <form method="post" action="{{ url_for('fotos_analysieren', id_=eintrag.id) }}">
-        <button type="submit" class="btn btn-primary">Daten erkennen (OCR)</button>
-      </form>
-      {% else %}
-      <button class="btn btn-primary" disabled title="Bitte zuerst ein Foto hochladen">Daten erkennen (OCR)</button>
-      {% endif %}
-      <a href="{{ url_for('bestand') }}" class="btn btn-outline-secondary">Zurück zur Übersicht</a>
+      <a href="{{ url_for('saatgut_bearbeiten', id_=eintrag.id) }}" class="btn btn-success">Daten bearbeiten</a>
+      <a href="{{ url_for('saatgut_detail', id_=eintrag.id) }}" class="btn btn-outline-secondary">Zurück</a>
     </div>
   </div>
 </div>

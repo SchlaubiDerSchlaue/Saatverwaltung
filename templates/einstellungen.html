@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Einstellungen – Saatverwaltung{% endblock %}
+{% block content %}
+<div class="mb-4 kopfzeile">
+  <p class="lead-text mb-1">Foto-Erkennung</p>
+  <h1 class="seitentitel">KI-Zugänge</h1>
+  <p class="lead-text mt-2 mb-0">Hier hinterlegte Schlüssel nutzt die Foto-Erkennung. Dieselben Zugänge sind für eine spätere MCP-Anbindung vorgesehen. Gespeicherte Schlüssel werden nicht wieder angezeigt.</p>
+</div>
+
+<form method="post">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div class="formular-panel mb-4">
+    <label class="form-label" for="anbieter">Aktiver Anbieter für die Erkennung</label>
+    <select class="form-select" id="anbieter" name="anbieter" style="max-width: 280px;">
+      {% for kennung, info in anbieter.items() %}
+      <option value="{{ kennung }}" {% if einstellungen.aktiv == kennung %}selected{% endif %}>{{ info.name }}</option>
+      {% endfor %}
+    </select>
+  </div>
+
+  <div class="row g-3 mb-4">
+  {% for eintrag in einstellungen.anbieter %}
+  <div class="col-md-6 col-xl-4">
+    <div class="card anbieter-karte h-100">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+          <h2 class="h5 mb-0">{{ eintrag.name }}</h2>
+          {% if eintrag.schluessel_hinterlegt %}
+            <span class="badge badge-status gueltig">Hinterlegt</span>
+          {% else %}
+            <span class="badge badge-status leer">Offen</span>
+          {% endif %}
+        </div>
+        <p class="small text-muted mb-3">
+          {% if eintrag.schluessel_hinterlegt %}Schlüssel ist hinterlegt.{% else %}Noch kein Schlüssel hinterlegt.{% endif %}
+        </p>
+        <div class="mb-2">
+          <label class="form-label" for="modell_{{ eintrag.id }}">Modell</label>
+          <input class="form-control" id="modell_{{ eintrag.id }}" name="modell_{{ eintrag.id }}" value="{{ eintrag.modell }}">
+        </div>
+        <div class="mb-2">
+          <label class="form-label" for="schluessel_{{ eintrag.id }}">Neuer Schlüssel</label>
+          <input class="form-control" type="password" id="schluessel_{{ eintrag.id }}" name="schluessel_{{ eintrag.id }}" autocomplete="off" placeholder="Unverändert lassen">
+        </div>
+        {% if eintrag.schluessel_hinterlegt %}
+        <div class="form-check">
+          <input class="form-check-input" type="checkbox" value="1" id="loeschen_{{ eintrag.id }}" name="loeschen_{{ eintrag.id }}">
+          <label class="form-check-label" for="loeschen_{{ eintrag.id }}">Gespeicherten Schlüssel löschen</label>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+  </div>
+
+  <button class="btn btn-success" type="submit">Speichern</button>
+</form>
+{% endblock %}

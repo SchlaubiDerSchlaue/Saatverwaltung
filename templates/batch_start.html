@@ -3,17 +3,18 @@
 
 {% block content %}
 <div class="row justify-content-center">
-  <div class="col-md-6 text-center">
-    <h1 class="h3 mb-3">📷 Batch-Erfassung</h1>
-    <p class="text-muted mb-4">
-      Fotografiere mehrere Saattütchen nacheinander. Nach jedem Speichern kommst du direkt zum nächsten.
-      Am Ende klicke auf „Fertig".
-    </p>
-    <a href="{{ url_for('saatgut_neu', batch=1) }}" class="btn btn-success btn-lg">
-      Batch-Erfassung starten
-    </a>
-    <div class="mt-3">
-      <a href="{{ url_for('bestand') }}" class="btn btn-outline-secondary">Zurück zum Bestand</a>
+  <div class="col-md-7">
+    <div class="panel leerzustand">
+      <p class="lead-text mx-auto mb-1">Mehrere Tütchen</p>
+      <h1 class="seitentitel mb-3">Batch-Erfassung</h1>
+      <p class="lead-text mx-auto mb-4">
+        Erfasse mehrere Saattütchen nacheinander. Nach jedem Speichern kommt das nächste Formular.
+        Fotos und Erkennung sind optional.
+      </p>
+      <a href="{{ url_for('saatgut_neu', batch=1) }}" class="btn btn-success btn-lg">Batch-Erfassung starten</a>
+      <div class="mt-3">
+        <a href="{{ url_for('bestand') }}" class="btn btn-outline-secondary">Zurück zum Bestand</a>
+      </div>
     </div>
   </div>
 </div>

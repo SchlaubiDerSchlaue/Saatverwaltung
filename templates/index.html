@@ -2,72 +2,91 @@
 {% block title %}Bestand – Saatverwaltung{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
-  <h1 class="h3 mb-0">Saatgut-Bestand</h1>
-  <div class="d-flex gap-2">
-    <a href="{{ url_for('saatgut_neu') }}" class="btn btn-success">+ Neues Saatgut</a>
-    <a href="{{ url_for('saatgut_batch') }}" class="btn btn-outline-success">📷 Batch-Erfassung</a>
+<div class="d-flex justify-content-between align-items-end mb-3 kopfzeile">
+  <div>
+    <p class="lead-text mb-1">Saatgut im Blick behalten</p>
+    <h1 class="seitentitel">Bestand</h1>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    <a href="{{ url_for('saatgut_neu') }}" class="btn btn-success">Neues Saatgut</a>
+    <a href="{{ url_for('saatgut_batch') }}" class="btn btn-outline-success">Batch-Erfassung</a>
   </div>
 </div>
 
-<div class="d-flex flex-wrap gap-2 mb-3 align-items-center">
-  <form class="d-flex gap-1" method="get" action="{{ url_for('bestand') }}">
+<div class="kennzahlen">
+  <div class="kennzahl"><span>Tütchen</span><strong>{{ anzahl }}</strong></div>
+  <div class="kennzahl"><span>Abgelaufen</span><strong>{{ anzahl_abgelaufen }}</strong></div>
+  <div class="kennzahl"><span>Niedriger Bestand</span><strong>{{ anzahl_niedrig }}</strong></div>
+</div>
+
+<div class="werkzeugleiste">
+  <form class="suchzeile" method="get" action="{{ url_for('bestand') }}">
     <input type="hidden" name="filter_status" value="{{ filter_status }}">
-    <input type="search" name="suche" class="form-control form-control-sm" style="max-width: 280px;"
-           placeholder="Suche nach Name oder Sorte…" value="{{ suche }}">
-    <button class="btn btn-sm btn-outline-secondary" type="submit">Suchen</button>
+    <input type="search" name="suche" class="form-control"
+           placeholder="Name, Sorte oder Herkunft" value="{{ suche }}">
+    <button class="btn btn-outline-secondary" type="submit">Suchen</button>
     {% if suche %}
-      <a href="{{ url_for('bestand', filter_status=filter_status) }}" class="btn btn-sm btn-outline-danger">×</a>
+      <a href="{{ url_for('bestand', filter_status=filter_status) }}" class="btn btn-outline-secondary">Suche löschen</a>
     {% endif %}
   </form>
-  <div class="btn-group btn-group-sm" role="group">
+  <div class="filter-gruppe" role="group">
     <a href="{{ url_for('bestand', filter_status='alle', suche=suche) }}"
-       class="btn {% if filter_status == 'alle' %}btn-secondary{% else %}btn-outline-secondary{% endif %}">Alle</a>
+       class="btn {% if filter_status == 'alle' %}btn-success{% else %}btn-outline-secondary{% endif %}">Alle</a>
     <a href="{{ url_for('bestand', filter_status='abgelaufen', suche=suche) }}"
-       class="btn {% if filter_status == 'abgelaufen' %}btn-danger{% else %}btn-outline-danger{% endif %}">Abgelaufen</a>
+       class="btn {% if filter_status == 'abgelaufen' %}btn-success{% else %}btn-outline-secondary{% endif %}">Abgelaufen</a>
     <a href="{{ url_for('bestand', filter_status='niedrig', suche=suche) }}"
-       class="btn {% if filter_status == 'niedrig' %}btn-warning{% else %}btn-outline-warning{% endif %}">Niedriger Bestand</a>
+       class="btn {% if filter_status == 'niedrig' %}btn-success{% else %}btn-outline-secondary{% endif %}">Niedrig</a>
   </div>
 </div>
 
+<p class="lead-text small mb-3">Ein Ablaufmonat gilt bis zum Monatsende. Niedriger Bestand heißt: höchstens 20 % der Ausgangsmenge sind übrig.</p>
+
 {% if eintraege %}
-<div class="table-responsive">
+<div class="panel bestand-tabelle table-responsive">
   <table class="table table-hover align-middle" id="bestand-table">
-    <thead class="table-light">
+    <thead>
       <tr>
         <th data-sort="name" style="cursor:pointer;">Name <span class="sort-indicator"></span></th>
         <th data-sort="sorte" style="cursor:pointer;">Sorte <span class="sort-indicator"></span></th>
         <th data-sort="verbleibend" style="cursor:pointer;">Verbleibend <span class="sort-indicator"></span></th>
-        <th>Einheit</th>
-        <th data-sort="ablaufdatum" style="cursor:pointer;">Ablaufdatum <span class="sort-indicator"></span></th>
+        <th data-sort="ablaufdatum" style="cursor:pointer;">Ablaufmonat <span class="sort-indicator"></span></th>
         <th data-sort="herkunft" style="cursor:pointer;">Herkunft <span class="sort-indicator"></span></th>
         <th>Aktionen</th>
       </tr>
     </thead>
     <tbody>
       {% for e in eintraege %}
+      {% set foto = e.fotos | selectattr("seite", "equalto", "vorne") | first | default(none) %}
       <tr class="{% if e.abgelaufen %}table-danger{% elif e.niedrig %}table-warning{% endif %}">
         <td data-value="{{ e.name }}">
-          <strong>{{ e.name }}</strong>
-          {% if e.abgelaufen %}
-            <span class="badge bg-danger ms-1">Abgelaufen</span>
-          {% elif e.niedrig %}
-            <span class="badge bg-warning text-dark ms-1">Niedriger Bestand</span>
-          {% endif %}
+          <div class="saat-name">
+            {% if foto %}
+              <img class="saat-foto" src="{{ url_for('static', filename=foto.dateiname) }}" alt="">
+            {% else %}
+              <span class="saat-platzhalter">{{ e.name[:1] }}</span>
+            {% endif %}
+            <div>
+              <a href="{{ url_for('saatgut_detail', id_=e.id) }}"><strong>{{ e.name }}</strong></a>
+              {% if e.abgelaufen %}
+                <span class="badge badge-status abgelaufen ms-1">Abgelaufen</span>
+              {% elif e.niedrig %}
+                <span class="badge badge-status niedrig ms-1">Niedrig</span>
+              {% endif %}
+            </div>
+          </div>
         </td>
-        <td data-value="{{ e.sorte or '' }}">{{ e.sorte or "–" }}</td>
-        <td data-value="{{ "%.4f"|format(e.verbleibend) }}">{{ "%.2f"|format(e.verbleibend) }}</td>
-        <td>{{ e.einheit }}</td>
-        <td data-value="{{ e.ablaufdatum or '' }}">{{ e.ablaufdatum or "–" }}</td>
+        <td data-value="{{ e.sorte or '' }}" class="text-nowrap">{{ e.sorte or "–" }}</td>
+        <td data-value="{{ "%.4f"|format(e.verbleibend) }}" class="text-nowrap">{{ "%.2f"|format(e.verbleibend) }} {{ e.einheit }}</td>
+        <td data-value="{{ e.ablaufdatum or '' }}" class="text-nowrap">{{ e.ablaufdatum or "–" }}</td>
         <td data-value="{{ e.herkunft or '' }}">{{ e.herkunft or "–" }}</td>
         <td>
-          <div class="btn-group btn-group-sm">
-            <a href="{{ url_for('verbrauch_buchen', id_=e.id) }}" class="btn btn-outline-primary">Verbrauch</a>
-            <a href="{{ url_for('fotos_verwalten', id_=e.id) }}" class="btn btn-outline-info">Fotos</a>
-            <a href="{{ url_for('saatgut_bearbeiten', id_=e.id) }}" class="btn btn-outline-secondary">Bearbeiten</a>
-            <form method="post" action="{{ url_for('saatgut_loeschen', id_=e.id) }}" style="display:inline"
-                  onsubmit="return confirm('{{ e.name }} wirklich löschen?')">
-              <button class="btn btn-outline-danger" type="submit">Löschen</button>
+          <div class="aktionszeile">
+            <a href="{{ url_for('verbrauch_buchen', id_=e.id) }}" class="btn btn-sm btn-outline-primary">Verbrauch</a>
+            <a href="{{ url_for('fotos_verwalten', id_=e.id) }}" class="btn btn-sm btn-outline-info">Fotos</a>
+            <a href="{{ url_for('saatgut_bearbeiten', id_=e.id) }}" class="btn btn-sm btn-outline-secondary">Bearbeiten</a>
+            <form method="post" action="{{ url_for('saatgut_loeschen', id_=e.id) }}" data-confirm="{{ e.name }} wirklich löschen?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-danger" type="submit">Löschen</button>
             </form>
           </div>
         </td>
@@ -76,15 +95,71 @@
     </tbody>
   </table>
 </div>
+
+<div class="bestand-karten">
+  {% for e in eintraege %}
+  {% set foto = e.fotos | selectattr("seite", "equalto", "vorne") | first | default(none) %}
+  <article class="saat-karte {% if e.abgelaufen %}abgelaufen{% elif e.niedrig %}niedrig{% endif %}">
+    <div class="d-flex justify-content-between align-items-start gap-2">
+      <div class="saat-name">
+        {% if foto %}
+          <img class="saat-foto" src="{{ url_for('static', filename=foto.dateiname) }}" alt="">
+        {% else %}
+          <span class="saat-platzhalter">{{ e.name[:1] }}</span>
+        {% endif %}
+        <h2 class="h5 mb-0"><a href="{{ url_for('saatgut_detail', id_=e.id) }}">{{ e.name }}</a></h2>
+      </div>
+      {% if e.abgelaufen %}
+        <span class="badge badge-status abgelaufen">Abgelaufen</span>
+      {% elif e.niedrig %}
+        <span class="badge badge-status niedrig">Niedrig</span>
+      {% endif %}
+    </div>
+    <p class="mb-1 mt-2">{{ e.sorte or "Ohne Sorte" }}{% if e.herkunft %} · {{ e.herkunft }}{% endif %}</p>
+    <p class="mb-3"><strong>{{ "%.2f"|format(e.verbleibend) }} {{ e.einheit }}</strong> übrig{% if e.ablaufdatum %} · Ablauf {{ e.ablaufdatum }}{% endif %}</p>
+    <div class="d-flex flex-wrap gap-1">
+      <a href="{{ url_for('verbrauch_buchen', id_=e.id) }}" class="btn btn-sm btn-outline-primary">Verbrauch</a>
+      <a href="{{ url_for('fotos_verwalten', id_=e.id) }}" class="btn btn-sm btn-outline-info">Fotos</a>
+      <a href="{{ url_for('saatgut_bearbeiten', id_=e.id) }}" class="btn btn-sm btn-outline-secondary">Bearbeiten</a>
+      <form method="post" action="{{ url_for('saatgut_loeschen', id_=e.id) }}" data-confirm="{{ e.name }} wirklich löschen?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-outline-danger" type="submit">Löschen</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
 {% else %}
-  <div class="alert alert-info">
+  <div class="panel leerzustand">
     {% if suche or filter_status != 'alle' %}
-      Keine Einträge für diese Suche/Filterung gefunden.
+      <h2 class="h4">Keine Treffer</h2>
+      <p class="lead-text mx-auto">Für diese Suche oder Filterung gibt es keinen Eintrag.</p>
+      <a class="btn btn-outline-secondary" href="{{ url_for('bestand') }}">Filter zurücksetzen</a>
     {% else %}
-      Noch kein Saatgut erfasst. <a href="{{ url_for('saatgut_neu') }}">Jetzt hinzufügen.</a>
+      <h2 class="h4">Noch kein Saatgut</h2>
+      <p class="lead-text mx-auto">Lege das erste Tütchen an. Fotos und Erkennung sind optional.</p>
+      <a class="btn btn-success" href="{{ url_for('saatgut_neu') }}">Jetzt hinzufügen</a>
     {% endif %}
   </div>
 {% endif %}
+
+<div class="panel mt-4">
+  <div class="p-3 p-md-4">
+    <h2 class="h5">Sicherung</h2>
+    <p class="lead-text small">Die Sicherung enthält den Bestand und die Fotos. Beim Einspielen wird der aktuelle Bestand vorher gesichert und dann ersetzt.</p>
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('exportieren') }}">Sicherung herunterladen</a>
+      <form method="post" action="{{ url_for('importieren') }}" enctype="multipart/form-data" class="d-flex flex-wrap gap-2 align-items-center" data-confirm="Den aktuellen Bestand durch diese Sicherung ersetzen?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="btn btn-sm btn-outline-secondary mb-0">
+          Sicherungsdatei wählen
+          <input type="file" name="sicherung" accept=".zip,application/zip" class="d-none" required>
+        </label>
+        <button class="btn btn-sm btn-outline-secondary" type="submit">Sicherung einspielen</button>
+      </form>
+    </div>
+  </div>
+</div>
 
 <script>
 (function () {
@@ -92,24 +167,16 @@
   if (!table) return;
   var headers = table.querySelectorAll("th[data-sort]");
   var sortCol = null, sortAsc = true;
-
   headers.forEach(function (th) {
     th.addEventListener("click", function () {
       var col = th.dataset.sort;
-      if (sortCol === col) {
-        sortAsc = !sortAsc;
-      } else {
-        sortCol = col;
-        sortAsc = true;
-      }
-      headers.forEach(function (h) {
-        h.querySelector(".sort-indicator").textContent = "";
-      });
+      if (sortCol === col) sortAsc = !sortAsc;
+      else { sortCol = col; sortAsc = true; }
+      headers.forEach(function (h) { h.querySelector(".sort-indicator").textContent = ""; });
       th.querySelector(".sort-indicator").textContent = sortAsc ? " ▲" : " ▼";
       sortTable(col, sortAsc);
     });
   });
-
   function sortTable(col, asc) {
     var tbody = table.querySelector("tbody");
     var rows = Array.from(tbody.querySelectorAll("tr"));
@@ -117,10 +184,10 @@
       return h.dataset.sort === col;
     });
     rows.sort(function (a, b) {
-      var va = (a.querySelectorAll("td")[colIndex] || {}).dataset && a.querySelectorAll("td")[colIndex].dataset.value || "";
-      var vb = (b.querySelectorAll("td")[colIndex] || {}).dataset && b.querySelectorAll("td")[colIndex].dataset.value || "";
+      var va = a.querySelectorAll("td")[colIndex].dataset.value || "";
+      var vb = b.querySelectorAll("td")[colIndex].dataset.value || "";
       var na = parseFloat(va), nb = parseFloat(vb);
-      var cmp = (!isNaN(na) && !isNaN(nb)) ? na - nb : va.localeCompare(vb, "de");
+      var cmp = (!isNaN(na) && !isNaN(nb) && col === "verbleibend") ? na - nb : va.localeCompare(vb, "de");
       return asc ? cmp : -cmp;
     });
     rows.forEach(function (r) { tbody.appendChild(r); });
