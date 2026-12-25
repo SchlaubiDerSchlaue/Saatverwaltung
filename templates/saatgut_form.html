@@ -119,8 +119,18 @@
       </div>
       <div class="mb-3">
         <label for="ablaufdatum" class="form-label">Ablaufmonat</label>
-        <input type="month" id="ablaufdatum" name="ablaufdatum" class="form-control" value="{{ eintrag.ablaufdatum if eintrag.ablaufdatum else '' }}">
-        <div class="form-text">Das Tütchen gilt bis zum Ende dieses Monats.</div>
+        <input type="month" id="ablaufdatum" name="ablaufdatum" class="form-control"
+               value="{{ eintrag.ablaufdatum if eintrag.ablaufdatum else '' }}"
+               placeholder="JJJJ-MM, z. B. 2027-03"
+               pattern="[0-9]{4}-(0[1-9]|1[0-2])"
+               title="Ablaufmonat im Format JJJJ-MM, zum Beispiel 2027-03"
+               aria-describedby="ablaufdatum-hilfe"
+               autocomplete="off">
+        <div id="ablaufdatum-hilfe" class="form-text">
+          Format: JJJJ-MM (Jahr-Monat), zum Beispiel 2027-03.
+          Falls kein Kalender erscheint, bitte genau so eintragen.
+          Das Tütchen gilt bis zum Ende dieses Monats.
+        </div>
       </div>
       <div class="mb-3">
         <label for="herkunft" class="form-label">Herkunft</label>
