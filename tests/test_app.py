@@ -258,3 +258,189 @@ def test_foto_wird_aufrecht_gespeichert(tmp_path):
     puffer.seek(0)
     bild = saat.bild_oeffnen(puffer)
     assert bild.size[1] > bild.size[0]
+
+
+def csrf_anmelden(client, **kwargs):
+    client.get("/anmelden", **kwargs)
+    with client.session_transaction() as sess:
+        return sess["csrf_token"]
+
+
+def frische_anmeldeseite(client, **kwargs):
+    with client.session_transaction() as sess:
+        sess.clear()
+    return client.get("/anmelden", **kwargs)
+
+
+def anmeldeversuch(client, benutzername="admin", passwort="falsch", **kwargs):
+    token = csrf_anmelden(client, **kwargs)
+    return client.post("/anmelden", data={
+        "csrf_token": token,
+        "benutzername": benutzername,
+        "passwort": passwort,
+    }, **kwargs)
+
+
+def session_cookie(antwort):
+    for eintrag in antwort.headers.getlist("Set-Cookie"):
+        if eintrag.startswith("session="):
+            return eintrag
+    return ""
+
+
+def cookie_attribute(kopf):
+    attribute = {}
+    for teil in kopf.split(";")[1:]:
+        teil = teil.strip()
+        if not teil:
+            continue
+        if "=" in teil:
+            name, wert = teil.split("=", 1)
+            attribute[name.lower()] = wert
+        else:
+            attribute[teil.lower()] = True
+    return attribute
+
+
+def abmelden(client):
+    client.post("/abmelden", data={"csrf_token": csrf(client)})
+
+
+def test_sitzungscookie_ist_httponly_und_lax(client):
+    abmelden(client)
+    antwort = frische_anmeldeseite(client)
+    attribute = cookie_attribute(session_cookie(antwort))
+    assert attribute.get("httponly") is True
+    assert attribute.get("samesite") == "Lax"
+    assert "secure" not in attribute
+    assert saat.app.config["SESSION_COOKIE_HTTPONLY"] is True
+    assert saat.app.config["SESSION_COOKIE_SAMESITE"] == "Lax"
+
+
+def test_sitzungscookie_secure_bei_https_hinter_proxy(client):
+    abmelden(client)
+    antwort = frische_anmeldeseite(client, headers={"X-Forwarded-Proto": "https"})
+    attribute = cookie_attribute(session_cookie(antwort))
+    assert attribute.get("secure") is True
+    assert attribute.get("httponly") is True
+    assert attribute.get("samesite") == "Lax"
+
+
+def test_sitzungscookie_secure_kann_per_umgebung_gesetzt_werden(client, monkeypatch):
+    abmelden(client)
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "1")
+    antwort = frische_anmeldeseite(client)
+    assert cookie_attribute(session_cookie(antwort)).get("secure") is True
+    monkeypatch.setenv("SESSION_COOKIE_SECURE", "0")
+    antwort = frische_anmeldeseite(client, headers={"X-Forwarded-Proto": "https"})
+    assert "secure" not in cookie_attribute(session_cookie(antwort))
+
+
+def test_anmeldung_sperrt_nach_fehlversuchen(client):
+    abmelden(client)
+    for _ in range(saat.ANMELDUNG_MAX_FEHLVERSUCHE - 1):
+        antwort = anmeldeversuch(client)
+        assert antwort.status_code == 200
+        assert "Benutzername oder Passwort stimmt nicht." in antwort.get_data(as_text=True)
+    antwort = anmeldeversuch(client)
+    assert antwort.status_code == 429
+    seite = antwort.get_data(as_text=True)
+    assert saat.ANMELDUNG_GESPERRT_TEXT in seite
+    assert antwort.headers.get("Retry-After")
+    gesperrt = anmeldeversuch(client, passwort="geheim123")
+    assert gesperrt.status_code == 429
+    assert saat.ANMELDUNG_GESPERRT_TEXT in gesperrt.get_data(as_text=True)
+    with client.session_transaction() as sess:
+        assert "benutzer_id" not in sess
+    gespeichert = json.loads(open(saat._anmeldeversuche_pfad(), encoding="utf-8").read())
+    assert gespeichert["eintraege"]["ip:127.0.0.1"]["gesperrt_bis"]
+    assert gespeichert["eintraege"]["name:admin"]["gesperrt_bis"]
+
+
+def test_erfolgreiche_anmeldung_setzt_fehlversuche_zurueck(client):
+    abmelden(client)
+    for _ in range(saat.ANMELDUNG_MAX_FEHLVERSUCHE - 1):
+        assert anmeldeversuch(client).status_code == 200
+    erfolg = anmeldeversuch(client, passwort="geheim123")
+    assert erfolg.status_code == 302
+    abmelden(client)
+    for _ in range(saat.ANMELDUNG_MAX_FEHLVERSUCHE - 1):
+        antwort = anmeldeversuch(client)
+        assert antwort.status_code == 200
+        assert "Benutzername oder Passwort stimmt nicht." in antwort.get_data(as_text=True)
+    erfolg = anmeldeversuch(client, passwort="geheim123")
+    assert erfolg.status_code == 302
+    bestand = client.get("/bestand")
+    assert bestand.status_code == 200
+
+
+def test_anmeldesperre_laeuft_ab(client):
+    abmelden(client)
+    for _ in range(saat.ANMELDUNG_MAX_FEHLVERSUCHE):
+        anmeldeversuch(client)
+    assert anmeldeversuch(client, passwort="geheim123").status_code == 429
+    pfad = saat._anmeldeversuche_pfad()
+    data = json.loads(open(pfad, encoding="utf-8").read())
+    abgelaufen = (saat.datetime.now() - saat.timedelta(minutes=1)).isoformat(timespec="seconds")
+    for eintrag in data["eintraege"].values():
+        eintrag["gesperrt_bis"] = abgelaufen
+        eintrag["fehlversuche"] = [abgelaufen]
+    with open(pfad, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    erfolg = anmeldeversuch(client, passwort="geheim123")
+    assert erfolg.status_code == 302
+    assert client.get("/bestand").status_code == 200
+
+
+def test_fehlversuche_ausserhalb_des_fensters_zaehlen_nicht(client):
+    abmelden(client)
+    for _ in range(saat.ANMELDUNG_MAX_FEHLVERSUCHE - 1):
+        assert anmeldeversuch(client).status_code == 200
+    pfad = saat._anmeldeversuche_pfad()
+    data = json.loads(open(pfad, encoding="utf-8").read())
+    alt = (
+        saat.datetime.now() - saat.timedelta(seconds=saat.ANMELDUNG_FENSTER_SEKUNDEN + 5)
+    ).isoformat(timespec="seconds")
+    for eintrag in data["eintraege"].values():
+        eintrag["fehlversuche"] = [alt] * len(eintrag.get("fehlversuche") or [])
+        eintrag["gesperrt_bis"] = None
+    with open(pfad, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    antwort = anmeldeversuch(client)
+    assert antwort.status_code == 200
+    assert "Benutzername oder Passwort stimmt nicht." in antwort.get_data(as_text=True)
+    erfolg = anmeldeversuch(client, passwort="geheim123")
+    assert erfolg.status_code == 302
+
+
+def test_anmeldesperre_gilt_pro_weitergeleiteter_adresse(client):
+    abmelden(client)
+    erste = {"X-Forwarded-For": "203.0.113.10"}
+    zweite = {"X-Forwarded-For": "203.0.113.20"}
+    for _ in range(saat.ANMELDUNG_MAX_FEHLVERSUCHE):
+        anmeldeversuch(client, benutzername="anderer", headers=erste)
+    assert anmeldeversuch(client, benutzername="anderer", headers=erste).status_code == 429
+    frei = anmeldeversuch(client, passwort="geheim123", headers=zweite)
+    assert frei.status_code == 302
+
+
+def test_weitergeleitete_adresse_wird_ohne_lokalen_proxy_ignoriert(client):
+    abmelden(client)
+    direkt = {"environ_base": {"REMOTE_ADDR": "198.51.100.20"}}
+    for i in range(saat.ANMELDUNG_MAX_FEHLVERSUCHE - 1):
+        antwort = anmeldeversuch(
+            client,
+            headers={"X-Forwarded-For": f"203.0.113.{i+1}"},
+            **direkt,
+        )
+        assert antwort.status_code == 200
+    gesperrt = anmeldeversuch(
+        client,
+        headers={"X-Forwarded-For": "203.0.113.99"},
+        **direkt,
+    )
+    assert gesperrt.status_code == 429
+    gespeichert = json.loads(open(saat._anmeldeversuche_pfad(), encoding="utf-8").read())
+    assert "ip:198.51.100.20" in gespeichert["eintraege"]
+    assert "ip:203.0.113.99" not in gespeichert["eintraege"]
+    assert all(not schluessel.startswith("ip:203.0.113.") for schluessel in gespeichert["eintraege"])

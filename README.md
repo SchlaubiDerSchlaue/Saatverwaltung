@@ -42,3 +42,9 @@ Unter API-Token einen Token erzeugen. Die API erwartet `Authorization: Bearer <t
 ## Schutz
 
 Nach dem ersten Administrator ist die Oberfläche nur nach Anmeldung erreichbar. Passwörter und API-Token werden nur als Hash gespeichert. KI-Schlüssel liegen verschlüsselt unter `data/`. `SECRET_KEY` kann gesetzt werden, sonst erzeugt die App einen lokalen Schlüssel unter `data/`. Derselbe Schlüssel entschlüsselt die gespeicherten KI-Zugänge.
+
+Die Sitzungscookies sind `HttpOnly` und `SameSite=Lax`. Bei HTTPS setzt die App zusätzlich `Secure`. Hinter Caddy erkennt sie HTTPS über `X-Forwarded-Proto`. Lokal unter `http://127.0.0.1` bleibt `Secure` aus, damit die Anmeldung im Browser funktioniert. Mit `SESSION_COOKIE_SECURE=1` oder `SESSION_COOKIE_SECURE=0` lässt sich das Flag erzwingen.
+
+Caddy beendet TLS und reicht `X-Forwarded-For` sowie `X-Forwarded-Proto` an Gunicorn weiter. Die App übernimmt diese Angaben, wenn die Verbindung von `127.0.0.1` oder `::1` kommt. Steht der Proxy auf einem anderen Rechner, `TRUST_PROXY=1` setzen. `TRUST_PROXY=0` ignoriert die Header.
+
+Nach fünf fehlgeschlagenen Anmeldungen innerhalb von 15 Minuten ist die Anmeldung für diese Adresse und diesen Benutzernamen 15 Minuten gesperrt. Die Zähler liegen unter `data/anmeldeversuche.json` und gelten für alle Worker. Eine erfolgreiche Anmeldung setzt sie zurück. Nach Ablauf der Sperre ist ein neuer Versuch möglich.

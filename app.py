@@ -16,6 +16,7 @@ from flask import (
     Flask,
     abort,
     flash,
+    has_request_context,
     jsonify,
     redirect,
     render_template,
@@ -24,7 +25,9 @@ from flask import (
     session,
     url_for,
 )
+from flask.sessions import SecureCookieSessionInterface
 from PIL import Image, ImageOps, UnidentifiedImageError
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 import konto
 
@@ -36,6 +39,15 @@ DRAFT_FILE = os.path.join(DATA_DIR, "entwuerfe.json")
 SECRET_FILE = os.path.join(DATA_DIR, ".secret")
 FOTOS_DIR = os.path.join(BASE_DIR, "static", "fotos")
 BACKUP_DIR = os.path.join(DATA_DIR, "sicherungen")
+ANMELDE_VERSUCHE_DATEI = "anmeldeversuche.json"
+ANMELDE_VERSUCHE_LOCK = "anmeldeversuche.lock"
+ANMELDUNG_MAX_FEHLVERSUCHE = 5
+ANMELDUNG_FENSTER_SEKUNDEN = 15 * 60
+ANMELDUNG_SPERRE_SEKUNDEN = 15 * 60
+ANMELDUNG_GESPERRT_TEXT = (
+    "Zu viele fehlgeschlagene Anmeldeversuche. Bitte in 15 Minuten erneut versuchen."
+)
+LOKALE_PROXY_ADRESSEN = {"127.0.0.1", "::1", "localhost"}
 
 EINHEITEN = ("g", "Stück", "ml", "Pkg")
 ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -58,8 +70,55 @@ MARKEN = (
     "sativa",
 )
 
+
+def _env_flag(name: str) -> bool | None:
+    wert = os.environ.get(name, "").strip().lower()
+    if wert in {"1", "true", "yes", "on"}:
+        return True
+    if wert in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+class SaatSessionInterface(SecureCookieSessionInterface):
+    """HttpOnly und SameSite=Lax immer; Secure bei HTTPS bzw. hinter Caddy."""
+
+    def get_cookie_secure(self, app: Flask) -> bool:
+        erzwungen = _env_flag("SESSION_COOKIE_SECURE")
+        if erzwungen is not None:
+            return erzwungen
+        if has_request_context():
+            return bool(request.is_secure)
+        return bool(app.config.get("SESSION_COOKIE_SECURE"))
+
+
+class VertrauensProxyFix:
+    """X-Forwarded-* nur vom lokalen Reverse-Proxy oder bei TRUST_PROXY übernehmen."""
+
+    def __init__(self, wsgi_app):
+        self.wsgi_app = wsgi_app
+        self.proxied = ProxyFix(wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+    def __call__(self, environ, start_response):
+        if _proxy_vertrauen(environ.get("REMOTE_ADDR", "")):
+            return self.proxied(environ, start_response)
+        return self.wsgi_app(environ, start_response)
+
+
+def _proxy_vertrauen(peer: str) -> bool:
+    erzwungen = _env_flag("TRUST_PROXY")
+    if erzwungen is not None:
+        return erzwungen
+    return peer in LOKALE_PROXY_ADRESSEN
+
+
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 16 * 1024 * 1024
+app.config["SESSION_COOKIE_HTTPONLY"] = True
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = False
+app.session_interface = SaatSessionInterface()
+app.wsgi_app = VertrauensProxyFix(app.wsgi_app)
 
 
 def _secret_key() -> str:
@@ -644,6 +703,171 @@ def einrichten():
     return render_template("einrichten.html")
 
 
+def _anmeldeversuche_pfad() -> str:
+    return os.path.join(DATA_DIR, ANMELDE_VERSUCHE_DATEI)
+
+
+def _anmeldeversuche_lock_pfad() -> str:
+    return os.path.join(DATA_DIR, ANMELDE_VERSUCHE_LOCK)
+
+
+@contextmanager
+def anmeldeversuche_sperre():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(_anmeldeversuche_lock_pfad(), "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def _parse_zeit(wert) -> datetime | None:
+    if not wert:
+        return None
+    try:
+        return datetime.fromisoformat(str(wert))
+    except ValueError:
+        return None
+
+
+def _anmeldeversuche_laden() -> dict:
+    pfad = _anmeldeversuche_pfad()
+    if not os.path.exists(pfad):
+        return {"eintraege": {}}
+    try:
+        with open(pfad, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return {"eintraege": {}}
+    if not isinstance(data, dict):
+        return {"eintraege": {}}
+    eintraege = data.get("eintraege")
+    if not isinstance(eintraege, dict):
+        eintraege = {}
+    return {"eintraege": eintraege}
+
+
+def _anmeldeversuche_speichern(data: dict) -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=DATA_DIR, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, _anmeldeversuche_pfad())
+        os.chmod(_anmeldeversuche_pfad(), 0o600)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def _versuche_bereinigen(eintraege: dict, jetzt: datetime) -> dict:
+    fenster_start = jetzt - timedelta(seconds=ANMELDUNG_FENSTER_SEKUNDEN)
+    bereinigt = {}
+    for schluessel, eintrag in eintraege.items():
+        if not isinstance(eintrag, dict):
+            continue
+        gesperrt_bis = _parse_zeit(eintrag.get("gesperrt_bis"))
+        if gesperrt_bis and gesperrt_bis <= jetzt:
+            continue
+        versuche = []
+        for roh in eintrag.get("fehlversuche") or []:
+            zeit = _parse_zeit(roh)
+            if zeit and zeit >= fenster_start:
+                versuche.append(zeit.isoformat(timespec="seconds"))
+        if not versuche and not (gesperrt_bis and gesperrt_bis > jetzt):
+            continue
+        bereinigt[schluessel] = {
+            "fehlversuche": versuche,
+            "gesperrt_bis": (
+                gesperrt_bis.isoformat(timespec="seconds")
+                if gesperrt_bis and gesperrt_bis > jetzt
+                else None
+            ),
+        }
+    return bereinigt
+
+
+def client_adresse() -> str:
+    adresse = (request.remote_addr or "").strip()
+    return adresse or "unbekannt"
+
+
+def _anmelde_schluessel(benutzername: str) -> list[str]:
+    schluessel = [f"ip:{client_adresse()}"]
+    name = benutzername.strip().lower()
+    if name:
+        schluessel.append(f"name:{name}")
+    return schluessel
+
+
+def _sperre_rest_aus_daten(data: dict, benutzername: str, jetzt: datetime) -> int:
+    rest = 0
+    eintraege = data.get("eintraege") or {}
+    for schluessel in _anmelde_schluessel(benutzername):
+        eintrag = eintraege.get(schluessel) or {}
+        bis = _parse_zeit(eintrag.get("gesperrt_bis"))
+        if bis and bis > jetzt:
+            rest = max(rest, int((bis - jetzt).total_seconds()) + 1)
+    return rest
+
+
+def anmelde_sperre_rest(benutzername: str) -> int:
+    with anmeldeversuche_sperre():
+        jetzt = datetime.now()
+        data = _anmeldeversuche_laden()
+        data["eintraege"] = _versuche_bereinigen(data.get("eintraege", {}), jetzt)
+        _anmeldeversuche_speichern(data)
+        return _sperre_rest_aus_daten(data, benutzername, jetzt)
+
+
+def merke_fehlversuch(benutzername: str) -> int:
+    with anmeldeversuche_sperre():
+        jetzt = datetime.now()
+        data = _anmeldeversuche_laden()
+        eintraege = _versuche_bereinigen(data.get("eintraege", {}), jetzt)
+        rest = _sperre_rest_aus_daten({"eintraege": eintraege}, benutzername, jetzt)
+        if rest:
+            data["eintraege"] = eintraege
+            _anmeldeversuche_speichern(data)
+            return rest
+        stempel = jetzt.isoformat(timespec="seconds")
+        for schluessel in _anmelde_schluessel(benutzername):
+            eintrag = eintraege.get(schluessel) or {"fehlversuche": [], "gesperrt_bis": None}
+            versuche = list(eintrag.get("fehlversuche") or [])
+            versuche.append(stempel)
+            gesperrt_bis = eintrag.get("gesperrt_bis")
+            if len(versuche) >= ANMELDUNG_MAX_FEHLVERSUCHE:
+                gesperrt_bis = (jetzt + timedelta(seconds=ANMELDUNG_SPERRE_SEKUNDEN)).isoformat(
+                    timespec="seconds"
+                )
+            eintraege[schluessel] = {
+                "fehlversuche": versuche,
+                "gesperrt_bis": gesperrt_bis,
+            }
+        data["eintraege"] = eintraege
+        _anmeldeversuche_speichern(data)
+        return _sperre_rest_aus_daten(data, benutzername, jetzt)
+
+
+def loesche_fehlversuche(benutzername: str) -> None:
+    with anmeldeversuche_sperre():
+        jetzt = datetime.now()
+        data = _anmeldeversuche_laden()
+        eintraege = _versuche_bereinigen(data.get("eintraege", {}), jetzt)
+        for schluessel in _anmelde_schluessel(benutzername):
+            eintraege.pop(schluessel, None)
+        data["eintraege"] = eintraege
+        _anmeldeversuche_speichern(data)
+
+
+def anmelden_gesperrt_antwort(rest_sekunden: int):
+    flash(ANMELDUNG_GESPERRT_TEXT, "danger")
+    antwort = render_template("anmelden.html")
+    return antwort, 429, {"Retry-After": str(max(rest_sekunden, 1))}
+
+
 @app.route("/anmelden", methods=["GET", "POST"])
 def anmelden():
     if not konto.hat_benutzer():
@@ -654,13 +878,21 @@ def anmelden():
         token = request.form.get("csrf_token")
         if not token or token != session.get("csrf_token"):
             abort(400)
-        eintrag = konto.anmelden(request.form.get("benutzername", ""), request.form.get("passwort", ""))
+        benutzername = request.form.get("benutzername", "")
+        rest = anmelde_sperre_rest(benutzername)
+        if rest:
+            return anmelden_gesperrt_antwort(rest)
+        eintrag = konto.anmelden(benutzername, request.form.get("passwort", ""))
         if eintrag:
+            loesche_fehlversuche(benutzername)
             session["benutzer_id"] = eintrag["id"]
             ziel = request.args.get("next") or url_for("bestand")
             if not ziel.startswith("/") or ziel.startswith("//"):
                 ziel = url_for("bestand")
             return redirect(ziel)
+        rest = merke_fehlversuch(benutzername)
+        if rest:
+            return anmelden_gesperrt_antwort(rest)
         flash("Benutzername oder Passwort stimmt nicht.", "danger")
     return render_template("anmelden.html")
 
