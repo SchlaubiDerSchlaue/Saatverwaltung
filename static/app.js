@@ -58,3 +58,56 @@ document.addEventListener("click", function (event) {
     vorschlaegeUebernehmen(JSON.parse(box.dataset.vorschlag));
   }
 });
+
+function fotoZoomElemente() {
+  return {
+    lage: document.getElementById("foto-zoom"),
+    bild: document.getElementById("foto-zoom-bild"),
+    schliessen: document.getElementById("foto-zoom-schliessen"),
+  };
+}
+
+function oeffneFotoZoom(quelle, alt) {
+  var teile = fotoZoomElemente();
+  if (!teile.lage || !teile.bild || !quelle) return;
+  teile.bild.src = quelle;
+  teile.bild.alt = alt || "Vergrößertes Foto";
+  teile.lage.hidden = false;
+  teile.lage.classList.remove("d-none");
+  document.body.style.overflow = "hidden";
+  if (teile.schliessen) teile.schliessen.focus();
+}
+
+function schliesseFotoZoom() {
+  var teile = fotoZoomElemente();
+  if (!teile.lage || !teile.bild) return;
+  teile.lage.hidden = true;
+  teile.lage.classList.add("d-none");
+  teile.bild.removeAttribute("src");
+  document.body.style.overflow = "";
+}
+
+document.addEventListener("click", function (event) {
+  var ziel = event.target;
+  if (!ziel) return;
+  if (ziel.id === "foto-zoom-schliessen" || ziel.id === "foto-zoom") {
+    schliesseFotoZoom();
+    return;
+  }
+  var bild = ziel.closest ? ziel.closest("img.foto-zoom") : null;
+  if (!bild || !bild.getAttribute("src")) return;
+  event.preventDefault();
+  oeffneFotoZoom(bild.currentSrc || bild.src, bild.alt);
+});
+
+document.addEventListener("keydown", function (event) {
+  if (event.key === "Escape") {
+    schliesseFotoZoom();
+    return;
+  }
+  if (event.key !== "Enter" && event.key !== " ") return;
+  var bild = event.target;
+  if (!bild || !bild.classList || !bild.classList.contains("foto-zoom")) return;
+  event.preventDefault();
+  oeffneFotoZoom(bild.currentSrc || bild.src, bild.alt);
+});

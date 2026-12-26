@@ -523,65 +523,430 @@ def analysiere_text(text: str) -> dict:
     }
 
 
+KI_MAX_TOKENS = 4096
+KI_BILD_KANTE = 1600
 KI_PROMPT = (
-    "Du analysierst das Foto einer Saattüte. "
-    "Extrahiere folgende Felder als JSON-Objekt:\n"
-    "- name: Pflanzenname (z.B. \"Tomate\", \"Basilikum\")\n"
-    "- sorte: Sortenbezeichnung (leer wenn nicht vorhanden)\n"
-    "- herkunft: Marke oder Hersteller\n"
-    "- ablaufdatum: Ablaufdatum im Format YYYY-MM (leer wenn nicht erkennbar)\n"
-    "- menge: Menge als Zahl ohne Einheit (leer wenn nicht erkennbar)\n"
-    "- einheit: genau einer dieser Werte: g / Stück / ml / Pkg (leer wenn unklar)\n\n"
-    "Antworte nur mit dem JSON-Objekt, keine Erklärungen."
+    "Du liest Fotos einer Saatgut-Tüte. Das erste Bild ist die Vorderseite, "
+    "ein weiteres Bild die Rückseite, falls vorhanden.\n"
+    "Extrahiere folgende Felder als JSON-Objekt mit genau diesen Schlüsseln:\n"
+    "- name: deutscher Pflanzenname, z.B. \"Andenbeeren\", \"Tomate\", \"Basilikum\"\n"
+    "- sorte: Sorte, Alternativname oder botanischer Name, z.B. \"Kap-Stachelbeere\" "
+    "oder \"Physalis peruviana\". Leer wenn nicht vorhanden.\n"
+    "- herkunft: Marke oder Hersteller, z.B. \"Quedlinburger\"\n"
+    "- ablaufdatum: Ablaufmonat im Format YYYY-MM. Steht auf der Tüte 01/2023 oder "
+    "01.2023, dann 2023-01. Auch bereits abgelaufene Daten übernehmen. "
+    "Leer wenn nicht erkennbar.\n"
+    "- menge: nur die Saatgutmenge als Zahl, also Gewicht oder Kornzahl. "
+    "Angaben wie \"reicht für ca. 20 Pflanzen\" sind keine Saatgutmenge; dann leer lassen.\n"
+    "- einheit: genau einer dieser Werte: g / Stück / ml / Pkg. "
+    "Ohne Gewichts- oder Kornangabe bei einem Tütchen Pkg. Leer wenn unklar.\n\n"
+    "Antworte nur mit dem JSON-Objekt, ohne Markdown und ohne Erklärungen."
 )
+KI_FELD_ALIAS = {
+    "name": ("name", "pflanze", "pflanzenname", "art"),
+    "sorte": ("sorte", "sortenbezeichnung", "cultivar", "botanischer_name", "botanisch"),
+    "herkunft": ("herkunft", "marke", "hersteller", "brand", "firma"),
+    "ablaufdatum": (
+        "ablaufdatum",
+        "ablauf",
+        "ablaufmonat",
+        "haltbar_bis",
+        "haltbarkeit",
+        "mhd",
+        "mindestens_haltbar_bis",
+    ),
+    "menge": ("menge", "inhalt", "anzahl", "gewicht", "saatgutmenge"),
+    "einheit": ("einheit", "unit", "mengeneinheit"),
+}
+KI_EINHEIT_ALIAS = {
+    "g": "g",
+    "gr": "g",
+    "gramm": "g",
+    "gram": "g",
+    "stück": "Stück",
+    "stueck": "Stück",
+    "stk": "Stück",
+    "stk.": "Stück",
+    "samen": "Stück",
+    "korn": "Stück",
+    "körner": "Stück",
+    "koerner": "Stück",
+    "ml": "ml",
+    "pkg": "Pkg",
+    "pkg.": "Pkg",
+    "packung": "Pkg",
+    "packungen": "Pkg",
+    "tüte": "Pkg",
+    "tuete": "Pkg",
+    "beutel": "Pkg",
+    "portion": "Pkg",
+    "portionen": "Pkg",
+}
 
 
-def _json_aus_antwort(text: str) -> dict:
+class KiFehler(Exception):
+    """Fehler der KI-Erkennung mit deutscher Meldung für die Oberfläche."""
+
+    def __init__(self, nachricht: str, status: int = 502):
+        super().__init__(nachricht)
+        self.nachricht = nachricht
+        self.status = status
+
+
+def ki_bild_kodieren(pfad: str) -> tuple[str, str]:
+    import base64
+
+    bild = bild_ausrichten(pfad)
+    bild.thumbnail((KI_BILD_KANTE, KI_BILD_KANTE))
+    puffer = io.BytesIO()
+    bild.save(puffer, "JPEG", quality=85, optimize=True)
+    return "image/jpeg", base64.standard_b64encode(puffer.getvalue()).decode("ascii")
+
+
+def ki_bild_pfade_im_ordner(ordner: str) -> list[str]:
+    gefunden = {"vorne": [], "hinten": []}
+    if not os.path.isdir(ordner):
+        return []
+    for filename in sorted(os.listdir(ordner)):
+        if filename.startswith("vorne"):
+            gefunden["vorne"].append(os.path.join(ordner, filename))
+        elif filename.startswith("hinten"):
+            gefunden["hinten"].append(os.path.join(ordner, filename))
+    return gefunden["vorne"] + gefunden["hinten"]
+
+
+def _text_aus_inhalt(inhalt) -> str:
+    if inhalt is None:
+        return ""
+    if isinstance(inhalt, str):
+        return inhalt
+    if isinstance(inhalt, (int, float)):
+        return str(inhalt)
+    if isinstance(inhalt, list):
+        teile = []
+        for block in inhalt:
+            text = _text_aus_inhalt(block)
+            if text.strip():
+                teile.append(text)
+        return "\n".join(teile)
+    if isinstance(inhalt, dict):
+        typ = str(inhalt.get("type") or "")
+        if typ in {"thinking", "reasoning", "redacted_thinking"}:
+            return ""
+        if inhalt.get("text") not in (None, ""):
+            return str(inhalt.get("text"))
+        if "content" in inhalt:
+            return _text_aus_inhalt(inhalt.get("content"))
+        if inhalt.get("output_text") not in (None, ""):
+            return str(inhalt.get("output_text"))
+    typ = str(getattr(inhalt, "type", "") or "")
+    if typ in {"thinking", "reasoning", "redacted_thinking"}:
+        return ""
+    text = getattr(inhalt, "text", None)
+    if text:
+        return str(text)
+    return ""
+
+
+def _ohne_markdown_zaun(text: str) -> str:
     text = text.strip()
-    text = re.sub(r"^```[a-z]*\n?", "", text)
-    text = re.sub(r"\n?```$", "", text)
-    daten = json.loads(text)
+    text = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def _erstes_json_fragment(text: str) -> str:
+    start = None
+    opener = ""
+    for index, zeichen in enumerate(text):
+        if zeichen in "{[":
+            start = index
+            opener = zeichen
+            break
+    if start is None:
+        return ""
+    closer = "}" if opener == "{" else "]"
+    tiefe = 0
+    in_text = False
+    escape = False
+    for index in range(start, len(text)):
+        zeichen = text[index]
+        if in_text:
+            if escape:
+                escape = False
+            elif zeichen == "\\":
+                escape = True
+            elif zeichen == '"':
+                in_text = False
+            continue
+        if zeichen == '"':
+            in_text = True
+        elif zeichen == opener:
+            tiefe += 1
+        elif zeichen == closer:
+            tiefe -= 1
+            if tiefe == 0:
+                return text[start:index + 1]
+    return text[start:]
+
+
+def _json_laden_tolerant(text: str):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        bereinigt = re.sub(r",\s*([}\]])", r"\1", text)
+        return json.loads(bereinigt)
+
+
+def _json_aus_antwort(text) -> dict:
+    roh = _ohne_markdown_zaun(_text_aus_inhalt(text))
+    if not roh:
+        raise KiFehler(
+            "Die KI hat keine auswertbare Antwort geliefert. "
+            "Bitte erneut versuchen oder die Angaben selbst eintragen."
+        )
+    kandidaten = [roh]
+    fragment = _erstes_json_fragment(roh)
+    if fragment and fragment not in kandidaten:
+        kandidaten.append(fragment)
+    letzter_fehler = None
+    daten = None
+    for kandidat in kandidaten:
+        try:
+            daten = _json_laden_tolerant(kandidat)
+            break
+        except json.JSONDecodeError as exc:
+            letzter_fehler = exc
+    if daten is None:
+        raise KiFehler(
+            "Die KI-Antwort war kein lesbares JSON. "
+            "Bitte die Angaben selbst eintragen."
+        ) from letzter_fehler
+    if isinstance(daten, list):
+        objekte = [eintrag for eintrag in daten if isinstance(eintrag, dict)]
+        if len(objekte) == 1:
+            daten = objekte[0]
+        else:
+            raise KiFehler("Die KI-Antwort ist kein einzelnes Objekt.")
     if not isinstance(daten, dict):
-        raise ValueError("Die KI-Antwort ist kein Objekt.")
+        raise KiFehler("Die KI-Antwort ist kein Objekt.")
     return daten
 
 
-def ki_bilder_lesen(bild_pfade: list[str]) -> dict:
-    import base64
+def _ki_feld(daten: dict, feld: str):
+    klein = {}
+    for schluessel, wert in daten.items():
+        name = re.sub(r"[\s\-]+", "_", str(schluessel).strip().lower())
+        klein[name] = wert
+    for alias in KI_FELD_ALIAS[feld]:
+        alias_name = alias.strip().lower().replace(" ", "_")
+        if alias_name in klein and klein[alias_name] not in (None,):
+            return klein[alias_name]
+    return ""
+
+
+def normalisiere_ki_ablaufdatum(wert) -> str:
+    text = str(wert or "").strip()
+    if not text:
+        return ""
+    if MONAT_RE.fullmatch(text):
+        return text
+    treffer = re.fullmatch(r"(\d{4})-(0[1-9]|1[0-2])-\d{2}", text)
+    if treffer:
+        return f"{treffer.group(1)}-{treffer.group(2)}"
+    treffer = re.fullmatch(r"(20\d{2})[./-](0?[1-9]|1[0-2])", text)
+    if treffer:
+        return f"{treffer.group(1)}-{int(treffer.group(2)):02d}"
+    gefunden = extrahiere_ablaufdatum(text)
+    return gefunden if MONAT_RE.fullmatch(gefunden or "") else ""
+
+
+def _einheit_aus_text(text: str) -> str:
+    klein = str(text or "").strip().lower()
+    if not klein:
+        return ""
+    if klein in KI_EINHEIT_ALIAS:
+        return KI_EINHEIT_ALIAS[klein]
+    if klein in EINHEITEN:
+        return klein if klein != "stück" else "Stück"
+    for alias, ziel in sorted(KI_EINHEIT_ALIAS.items(), key=lambda eintrag: -len(eintrag[0])):
+        if re.search(rf"(?<!\w){re.escape(alias)}(?!\w)", klein):
+            return ziel
+    return ""
+
+
+def normalisiere_ki_menge_einheit(menge, einheit) -> tuple[str, str]:
+    menge_roh = "" if menge in (None, "") else str(menge).strip()
+    einheit_roh = "" if einheit in (None, "") else str(einheit).strip()
+    kombiniert = f"{menge_roh} {einheit_roh}".strip()
+    if re.search(r"pflanz", kombiniert, flags=re.IGNORECASE) and not re.search(
+        r"samen|korn|körner|koerner|st(?:ü|ue)ck",
+        kombiniert,
+        flags=re.IGNORECASE,
+    ):
+        return "", ""
+    zahl = None
+    suchtext = menge_roh or kombiniert
+    treffer = re.search(r"(\d+(?:[.,]\d+)?)", suchtext)
+    if treffer:
+        try:
+            zahl = parse_menge(treffer.group(1))
+        except ValueError:
+            zahl = None
+    if zahl is not None and zahl <= 0:
+        zahl = None
+    einheit_norm = einheit_roh if einheit_roh in EINHEITEN else _einheit_aus_text(einheit_roh)
+    if not einheit_norm:
+        einheit_norm = _einheit_aus_text(kombiniert)
+    menge_text = "" if zahl is None else f"{zahl:g}"
+    return menge_text, einheit_norm
+
+
+def normalisiere_ki_daten(daten: dict) -> dict:
+    menge, einheit = normalisiere_ki_menge_einheit(
+        _ki_feld(daten, "menge"),
+        _ki_feld(daten, "einheit"),
+    )
+    return {
+        "name": str(_ki_feld(daten, "name") or "").strip(),
+        "sorte": str(_ki_feld(daten, "sorte") or "").strip(),
+        "herkunft": str(_ki_feld(daten, "herkunft") or "").strip(),
+        "ablaufdatum": normalisiere_ki_ablaufdatum(_ki_feld(daten, "ablaufdatum")),
+        "menge": menge,
+        "einheit": einheit,
+    }
+
+
+def _api_fehlermeldung(status: int, koerper: str) -> str:
+    detail = ""
+    try:
+        daten = json.loads(koerper) if koerper else {}
+    except json.JSONDecodeError:
+        daten = {}
+    if isinstance(daten, dict):
+        fehler = daten.get("error")
+        if isinstance(fehler, dict):
+            detail = str(fehler.get("message") or fehler.get("code") or "").strip()
+        elif fehler:
+            detail = str(fehler).strip()
+        elif daten.get("message"):
+            detail = str(daten.get("message")).strip()
+    if status in (401, 403):
+        return "Der KI-Schlüssel wurde abgelehnt. Bitte in den Einstellungen prüfen."
+    if status == 402:
+        return "Das KI-Guthaben reicht nicht aus. Bitte das Konto beim Anbieter prüfen."
+    if status == 404:
+        return "Das eingestellte KI-Modell wurde nicht gefunden. Bitte den Modellnamen in den Einstellungen prüfen."
+    if status == 429:
+        return "Die KI-Schnittstelle ist gerade ausgelastet. Bitte kurz warten und erneut versuchen."
+    if detail:
+        return f"Die KI-Schnittstelle antwortete mit Fehler {status}: {detail}"
+    return f"Die KI-Schnittstelle antwortete mit Fehler {status}."
+
+
+def _ki_text_aus_chat_antwort(koerper: dict) -> str:
+    if not isinstance(koerper, dict):
+        raise KiFehler("Die KI-Antwort hatte ein unbekanntes Format.")
+    if koerper.get("error"):
+        raise KiFehler(_api_fehlermeldung(502, json.dumps(koerper, ensure_ascii=False)))
+    choices = koerper.get("choices") or []
+    if not choices:
+        raise KiFehler("Die KI hat keine Antwort geliefert. Bitte erneut versuchen.")
+    choice = choices[0] if isinstance(choices[0], dict) else {}
+    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    text = _text_aus_inhalt(message.get("content")).strip()
+    finish = str(choice.get("finish_reason") or choice.get("native_finish_reason") or "")
+    if not text:
+        if finish == "length":
+            raise KiFehler(
+                "Die KI-Antwort wurde abgeschnitten, bevor die Felder fertig waren. "
+                "Bitte erneut versuchen."
+            )
+        reasoning = _text_aus_inhalt(
+            message.get("reasoning") or message.get("reasoning_content")
+        )
+        if "{" in reasoning:
+            return reasoning
+        raise KiFehler(
+            "Die KI hat keinen Text zurückgegeben. "
+            "Bitte erneut versuchen oder die Angaben selbst eintragen."
+        )
+    if finish == "length" and text.count("{") > text.count("}"):
+        raise KiFehler(
+            "Die KI-Antwort wurde unvollständig übertragen. Bitte erneut versuchen."
+        )
+    return text
+
+
+def _chat_anfrage(url: str, headers: dict, nutzlast: dict, timeout: int = 90) -> dict:
     import urllib.error
     import urllib.request
 
+    anfrage = urllib.request.Request(
+        url,
+        data=json.dumps(nutzlast).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(anfrage, timeout=timeout) as antwort:
+            return json.loads(antwort.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        koerper = ""
+        try:
+            koerper = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            koerper = ""
+        raise KiFehler(_api_fehlermeldung(exc.code, koerper), 502) from exc
+    except urllib.error.URLError as exc:
+        raise KiFehler(
+            "Die KI-Schnittstelle ist nicht erreichbar. Bitte die Verbindung prüfen."
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise KiFehler("Die KI-Schnittstelle hat keine gültige Antwort geliefert.") from exc
+
+
+def ki_bilder_lesen(bild_pfade: list[str]) -> dict:
     zugang = konto.ki_zugang()
     if not zugang["schluessel"]:
         raise RuntimeError("fehlt")
     bilder = []
     for pfad in bild_pfade:
-        with open(pfad, "rb") as f:
-            bilder.append(base64.standard_b64encode(f.read()).decode("utf-8"))
+        try:
+            bilder.append(ki_bild_kodieren(pfad))
+        except ValueError as exc:
+            raise KiFehler("Ein Foto konnte nicht für die KI vorbereitet werden.") from exc
 
     if zugang["anbieter"] == "anthropic":
         import anthropic
 
         inhalt = []
-        for bild_b64 in bilder:
+        for media_type, bild_b64 in bilder:
             inhalt.append({
                 "type": "image",
-                "source": {"type": "base64", "media_type": "image/jpeg", "data": bild_b64},
+                "source": {"type": "base64", "media_type": media_type, "data": bild_b64},
             })
         inhalt.append({"type": "text", "text": KI_PROMPT})
         client = anthropic.Anthropic(api_key=zugang["schluessel"])
-        antwort = client.messages.create(
-            model=zugang["modell"],
-            max_tokens=512,
-            messages=[{"role": "user", "content": inhalt}],
-        )
-        return _json_aus_antwort(antwort.content[0].text)
+        try:
+            antwort = client.messages.create(
+                model=zugang["modell"],
+                max_tokens=KI_MAX_TOKENS,
+                messages=[{"role": "user", "content": inhalt}],
+            )
+        except Exception as exc:
+            raise KiFehler(
+                "Die KI-Erkennung über Claude ist fehlgeschlagen. "
+                "Bitte Schlüssel, Modell und Verbindung prüfen."
+            ) from exc
+        text = _text_aus_inhalt(getattr(antwort, "content", None))
+        return _json_aus_antwort(text)
 
     inhalt = [{"type": "text", "text": KI_PROMPT}]
-    for bild_b64 in bilder:
+    for media_type, bild_b64 in bilder:
         inhalt.append({
             "type": "image_url",
-            "image_url": {"url": f"data:image/jpeg;base64,{bild_b64}"},
+            "image_url": {"url": f"data:{media_type};base64,{bild_b64}"},
         })
     if zugang["anbieter"] == "openai":
         url = "https://api.openai.com/v1/chat/completions"
@@ -589,25 +954,32 @@ def ki_bilder_lesen(bild_pfade: list[str]) -> dict:
         url = "https://openrouter.ai/api/v1/chat/completions"
     else:
         raise RuntimeError("unbekannt")
-    nutzlast = json.dumps({
+    nutzlast = {
         "model": zugang["modell"],
-        "max_tokens": 512,
+        "max_tokens": KI_MAX_TOKENS,
         "messages": [{"role": "user", "content": inhalt}],
-    }).encode("utf-8")
+    }
+    if zugang["anbieter"] == "openai":
+        nutzlast["response_format"] = {"type": "json_object"}
     headers = {
         "Authorization": f"Bearer {zugang['schluessel']}",
         "Content-Type": "application/json",
     }
     if zugang["anbieter"] == "openrouter":
         headers["X-Title"] = "Saatverwaltung"
-    anfrage = urllib.request.Request(url, data=nutzlast, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(anfrage, timeout=60) as antwort:
-            koerper = json.loads(antwort.read().decode("utf-8"))
-    except urllib.error.URLError as exc:
-        raise RuntimeError("netz") from exc
-    text = koerper["choices"][0]["message"]["content"]
-    return _json_aus_antwort(text)
+        headers["HTTP-Referer"] = "https://saatverwaltung.local"
+        nutzlast["reasoning"] = {"effort": "low", "exclude": True}
+        try:
+            koerper = _chat_anfrage(url, headers, nutzlast)
+        except KiFehler as exc:
+            # Nicht jedes OpenRouter-Modell akzeptiert Reasoning-Parameter.
+            if "Fehler 400" not in exc.nachricht and "Fehler 404" not in exc.nachricht:
+                raise
+            nutzlast.pop("reasoning", None)
+            koerper = _chat_anfrage(url, headers, nutzlast)
+    else:
+        koerper = _chat_anfrage(url, headers, nutzlast)
+    return _json_aus_antwort(_ki_text_aus_chat_antwort(koerper))
 
 
 def anreichern(eintrag: dict) -> dict:
@@ -1372,15 +1744,11 @@ def saatgut_ki():
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
 
-    bild_pfade = []
     try:
         ordner = foto_verzeichnis(foto_id)
     except ValueError:
         return jsonify({"error": "Die Foto-Kennung ist ungültig."}), 400
-    if os.path.isdir(ordner):
-        for filename in sorted(os.listdir(ordner)):
-            if filename.startswith("vorne") or filename.startswith("hinten"):
-                bild_pfade.append(os.path.join(ordner, filename))
+    bild_pfade = ki_bild_pfade_im_ordner(ordner)
     if not bild_pfade:
         return jsonify({"error": "Keine Bilder vorhanden. Bitte zuerst Fotos hochladen."}), 400
 
@@ -1390,6 +1758,8 @@ def saatgut_ki():
 
     try:
         ki_daten = ki_bilder_lesen(bild_pfade)
+    except KiFehler as exc:
+        return jsonify({"error": exc.nachricht}), exc.status
     except RuntimeError as exc:
         if str(exc) == "fehlt":
             return jsonify({"error": "Für die KI-Erkennung fehlt der Schlüssel. Bitte in den Einstellungen hinterlegen."}), 503
@@ -1397,28 +1767,14 @@ def saatgut_ki():
     except Exception:
         return jsonify({"error": "Die KI-Erkennung ist fehlgeschlagen. Bitte die Angaben selbst eintragen."}), 502
 
-    einheit = str(ki_daten.get("einheit", "") or "")
-    if einheit not in EINHEITEN:
-        einheit = ""
-    ablauf = str(ki_daten.get("ablaufdatum", "") or "")
-    if ablauf and not MONAT_RE.fullmatch(ablauf):
-        ablauf = ""
-    menge = ki_daten.get("menge", "")
-    try:
-        menge_text = "" if menge in ("", None) else f"{parse_menge(str(menge)):g}"
-        if menge_text and float(menge_text) <= 0:
-            menge_text = ""
-    except ValueError:
-        menge_text = ""
-    return jsonify({
-        "foto_id": foto_id,
-        "name": str(ki_daten.get("name", "") or ""),
-        "sorte": str(ki_daten.get("sorte", "") or ""),
-        "herkunft": str(ki_daten.get("herkunft", "") or ""),
-        "ablaufdatum": ablauf,
-        "menge": menge_text,
-        "einheit": einheit,
-    })
+    felder = normalisiere_ki_daten(ki_daten if isinstance(ki_daten, dict) else {})
+    antwort = {"foto_id": foto_id, **felder}
+    if not any(felder[name] for name in ("name", "sorte", "herkunft", "ablaufdatum", "menge")):
+        antwort["hinweis"] = (
+            "Die KI hat keine sicheren Feldvorschläge erkannt. "
+            "Bitte die Angaben selbst eintragen."
+        )
+    return jsonify(antwort)
 
 
 @app.route("/saatgut/entwurf/<foto_id>/verwerfen", methods=["POST"])

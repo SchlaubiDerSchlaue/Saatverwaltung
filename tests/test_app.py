@@ -444,3 +444,297 @@ def test_weitergeleitete_adresse_wird_ohne_lokalen_proxy_ignoriert(client):
     assert "ip:198.51.100.20" in gespeichert["eintraege"]
     assert "ip:203.0.113.99" not in gespeichert["eintraege"]
     assert all(not schluessel.startswith("ip:203.0.113.") for schluessel in gespeichert["eintraege"])
+
+
+ANDENBEEREN_JSON = {
+    "name": "Andenbeeren",
+    "sorte": "Kap-Stachelbeere",
+    "herkunft": "Quedlinburger",
+    "ablaufdatum": "01/2023",
+    "menge": "ca. 20 Pflanzen",
+    "einheit": "Pflanzen",
+}
+
+
+def ki_zugang_setzen(anbieter="openrouter", modell="mistralai/mistral-5-nano"):
+    saat.konto.schluessel_setzen(anbieter, "sk-test-ki")
+    data = saat.konto.lade_einstellungen()
+    data["anbieter"] = anbieter
+    data.setdefault("modelle", {})[anbieter] = modell
+    saat.konto.speichere_einstellungen(data)
+
+
+def foto_hochladen(client, name="vorne.jpg"):
+    bild = Image.new("RGB", (80, 120), "green")
+    puffer = io.BytesIO()
+    bild.save(puffer, format="JPEG")
+    puffer.seek(0)
+    return puffer, name
+
+
+def test_ki_json_aus_markdown_und_fliesstext():
+    fenced = '```json\n{"name":"Andenbeeren","sorte":"Kap-Stachelbeere"}\n```'
+    prose = (
+        "Hier die erkannten Felder:\n"
+        '{"name":"Andenbeeren","sorte":"Kap-Stachelbeere","herkunft":"Quedlinburger"}\n'
+        "Die Tüte ist schon abgelaufen."
+    )
+    trailing = '{"name":"Andenbeeren","sorte":"Kap-Stachelbeere",}'
+    liste = '[{"name":"Andenbeeren","herkunft":"Quedlinburger"}]'
+    assert saat._json_aus_antwort(fenced)["name"] == "Andenbeeren"
+    assert saat._json_aus_antwort(prose)["herkunft"] == "Quedlinburger"
+    assert saat._json_aus_antwort(trailing)["sorte"] == "Kap-Stachelbeere"
+    assert saat._json_aus_antwort(liste)["name"] == "Andenbeeren"
+
+
+def test_ki_json_aus_inhaltsbloecken_und_denken():
+    bloecke = [
+        {"type": "thinking", "text": "Ich lese die Rückseite."},
+        {"type": "text", "text": '{"name":"Andenbeeren","ablaufdatum":"01/2023"}'},
+    ]
+    daten = saat._json_aus_antwort(bloecke)
+    assert daten["name"] == "Andenbeeren"
+    assert daten["ablaufdatum"] == "01/2023"
+
+
+def test_ki_chat_antwort_mit_leeren_reasoning_tokens():
+    leer = {
+        "choices": [{
+            "finish_reason": "length",
+            "message": {"content": "", "reasoning": "Die Tüte zeigt Andenbeeren."},
+        }]
+    }
+    try:
+        saat._ki_text_aus_chat_antwort(leer)
+        assert False, "Leere Reasoning-Antwort muss scheitern"
+    except saat.KiFehler as exc:
+        assert "abgeschnitten" in exc.nachricht
+
+    nur_denken = {
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {
+                "content": None,
+                "reasoning": '{"name":"Andenbeeren","herkunft":"Quedlinburger"}',
+            },
+        }]
+    }
+    text = saat._ki_text_aus_chat_antwort(nur_denken)
+    assert saat._json_aus_antwort(text)["name"] == "Andenbeeren"
+
+    bloecke = {
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {
+                "content": [
+                    {"type": "text", "text": '{"name":"Andenbeeren","sorte":"Kap-Stachelbeere"}'},
+                ]
+            },
+        }]
+    }
+    assert saat._json_aus_antwort(saat._ki_text_aus_chat_antwort(bloecke))["sorte"] == "Kap-Stachelbeere"
+
+
+def test_andenbeeren_felder_werden_normalisiert():
+    felder = saat.normalisiere_ki_daten(ANDENBEEREN_JSON)
+    assert felder["name"] == "Andenbeeren"
+    assert felder["sorte"] == "Kap-Stachelbeere"
+    assert felder["herkunft"] == "Quedlinburger"
+    assert felder["ablaufdatum"] == "2023-01"
+    assert felder["menge"] == ""
+    assert felder["einheit"] == ""
+
+    deutsche_schluessel = saat.normalisiere_ki_daten({
+        "Pflanzenname": "Andenbeeren",
+        "Sorte": "Physalis peruviana",
+        "Marke": "Quedlinburger Saatgut",
+        "Haltbar bis": "01.2023",
+        "Menge": "1",
+        "Einheit": "Tüte",
+    })
+    assert deutsche_schluessel["name"] == "Andenbeeren"
+    assert deutsche_schluessel["sorte"] == "Physalis peruviana"
+    assert deutsche_schluessel["herkunft"] == "Quedlinburger Saatgut"
+    assert deutsche_schluessel["ablaufdatum"] == "2023-01"
+    assert deutsche_schluessel["menge"] == "1"
+    assert deutsche_schluessel["einheit"] == "Pkg"
+
+    samen = saat.normalisiere_ki_daten({"menge": "20 Samen", "einheit": "Samen"})
+    assert samen["menge"] == "20"
+    assert samen["einheit"] == "Stück"
+
+
+def test_ki_foto_wird_vor_dem_senden_verkleinert():
+    pfad = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)),
+        "static",
+        "fotos",
+        "57590ae8-1adb-471e-92d8-625cbfa7596e",
+        "hinten.jpg",
+    )
+    media_type, daten = saat.ki_bild_kodieren(pfad)
+    assert media_type == "image/jpeg"
+    roh = __import__("base64").standard_b64decode(daten)
+    bild = Image.open(io.BytesIO(roh))
+    assert max(bild.size) <= saat.KI_BILD_KANTE
+    assert bild.size[0] < 4032
+
+
+def test_ki_liest_vorderseite_vor_rueckseite(tmp_path):
+    ordner = tmp_path / "fotos"
+    ordner.mkdir()
+    (ordner / "hinten.jpg").write_bytes(b"h")
+    (ordner / "vorne.jpg").write_bytes(b"v")
+    pfade = saat.ki_bild_pfade_im_ordner(str(ordner))
+    assert [os.path.basename(p) for p in pfade] == ["vorne.jpg", "hinten.jpg"]
+
+
+def test_ki_route_uebernimmt_andenbeeren_antwort(client, monkeypatch):
+    ki_zugang_setzen()
+    antwort = anlegen(client)
+    assert antwort.status_code == 302
+    eintrag = erster_eintrag()
+    puffer, name = foto_hochladen(client)
+    hoch = client.post(
+        f"/saatgut/{eintrag['id']}/fotos",
+        data={"csrf_token": csrf(client), "seite": "vorne", "foto": (puffer, name)},
+        content_type="multipart/form-data",
+    )
+    assert hoch.status_code == 302
+    monkeypatch.setattr(saat, "ki_bilder_lesen", lambda pfade: ANDENBEEREN_JSON)
+    gelesen = client.post(
+        "/saatgut/ki",
+        data={"foto_id": eintrag["id"]},
+        headers={"X-CSRF-Token": csrf(client)},
+    )
+    assert gelesen.status_code == 200
+    daten = gelesen.get_json()
+    assert daten["name"] == "Andenbeeren"
+    assert daten["sorte"] == "Kap-Stachelbeere"
+    assert daten["herkunft"] == "Quedlinburger"
+    assert daten["ablaufdatum"] == "2023-01"
+    assert daten["menge"] == ""
+    assert daten["einheit"] == ""
+
+
+def test_ki_route_zeigt_deutschen_fehler(client, monkeypatch):
+    ki_zugang_setzen()
+    antwort = anlegen(client)
+    eintrag = erster_eintrag()
+    puffer, name = foto_hochladen(client)
+    client.post(
+        f"/saatgut/{eintrag['id']}/fotos",
+        data={"csrf_token": csrf(client), "seite": "hinten", "foto": (puffer, name)},
+        content_type="multipart/form-data",
+    )
+
+    def boom(_pfade):
+        raise saat.KiFehler("Die KI-Antwort wurde abgeschnitten, bevor die Felder fertig waren. Bitte erneut versuchen.")
+
+    monkeypatch.setattr(saat, "ki_bilder_lesen", boom)
+    gelesen = client.post(
+        "/saatgut/ki",
+        data={"foto_id": eintrag["id"]},
+        headers={"X-CSRF-Token": csrf(client)},
+    )
+    assert gelesen.status_code == 502
+    assert "abgeschnitten" in gelesen.get_json()["error"]
+
+
+def test_ki_openrouter_anfrage_und_antwort(client, monkeypatch):
+    ki_zugang_setzen()
+    pfad = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)),
+        "static",
+        "fotos",
+        "57590ae8-1adb-471e-92d8-625cbfa7596e",
+        "vorne.jpg",
+    )
+    gesehen = {}
+
+    class FakeAntwort:
+        def __init__(self, payload):
+            self.payload = payload
+
+        def read(self):
+            return json.dumps(self.payload).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def fake_urlopen(anfrage, timeout=90):
+        gesehen["timeout"] = timeout
+        gesehen["url"] = anfrage.full_url
+        gesehen["nutzlast"] = json.loads(anfrage.data.decode("utf-8"))
+        gesehen["titel"] = anfrage.headers.get("X-Title") or anfrage.headers.get("X-title")
+        return FakeAntwort({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": (
+                                "```json\n"
+                                '{"name":"Andenbeeren","sorte":"Kap-Stachelbeere",'
+                                '"herkunft":"Quedlinburger","ablaufdatum":"01/2023",'
+                                '"menge":"","einheit":"Pkg"}\n'
+                                "```"
+                            ),
+                        }
+                    ]
+                },
+            }]
+        })
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    daten = saat.ki_bilder_lesen([pfad])
+    felder = saat.normalisiere_ki_daten(daten)
+    assert gesehen["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert gesehen["nutzlast"]["model"] == "mistralai/mistral-5-nano"
+    assert gesehen["nutzlast"]["max_tokens"] == saat.KI_MAX_TOKENS
+    assert gesehen["nutzlast"]["reasoning"]["effort"] == "low"
+    assert gesehen["nutzlast"]["messages"][0]["content"][0]["type"] == "text"
+    assert "YYYY-MM" in gesehen["nutzlast"]["messages"][0]["content"][0]["text"]
+    bild_url = gesehen["nutzlast"]["messages"][0]["content"][1]["image_url"]["url"]
+    assert bild_url.startswith("data:image/jpeg;base64,")
+    assert felder["name"] == "Andenbeeren"
+    assert felder["ablaufdatum"] == "2023-01"
+    assert felder["einheit"] == "Pkg"
+
+
+def test_ki_http_fehler_sind_verstaendlich():
+    assert "Schlüssel" in saat._api_fehlermeldung(401, '{"error":{"message":"invalid"}}')
+    assert "Guthaben" in saat._api_fehlermeldung(402, "")
+    assert "Modell" in saat._api_fehlermeldung(404, "")
+    assert "ausgelastet" in saat._api_fehlermeldung(429, "")
+    text = saat._api_fehlermeldung(400, '{"error":{"message":"reasoning is required"}}')
+    assert "400" in text
+    assert "reasoning is required" in text
+
+
+def test_fotos_lassen_sich_vergroessern(client):
+    anlegen(client)
+    eintrag = erster_eintrag()
+    puffer, name = foto_hochladen(client)
+    client.post(
+        f"/saatgut/{eintrag['id']}/fotos",
+        data={"csrf_token": csrf(client), "seite": "vorne", "foto": (puffer, name)},
+        content_type="multipart/form-data",
+    )
+    bearbeiten = client.get(f"/saatgut/{eintrag['id']}/bearbeiten").get_data(as_text=True)
+    fotos = client.get(f"/saatgut/{eintrag['id']}/fotos").get_data(as_text=True)
+    detail = client.get(f"/saatgut/{eintrag['id']}").get_data(as_text=True)
+    for seite in (bearbeiten, fotos, detail):
+        assert 'class="foto-zoom' in seite or "foto-zoom" in seite
+        assert 'id="foto-zoom"' in seite
+        assert "foto-zoom-bild" in seite
+    neu = client.get("/saatgut/neu").get_data(as_text=True)
+    assert "preview_vorne" in neu
+    assert "foto-zoom" in neu
+    js = client.get("/static/app.js").get_data(as_text=True)
+    assert "oeffneFotoZoom" in js
+    assert "Escape" in js

@@ -29,13 +29,13 @@
             <label class="form-label" for="foto_vorne">Vorderseite</label>
             <input type="file" id="foto_vorne" class="form-control" accept="image/jpeg,image/png,image/webp" capture="environment" data-datei aria-label="Foto der Vorderseite wählen"
                    onchange="previewFoto(this, 'preview_vorne')">
-            <img id="preview_vorne" src="" alt="" class="img-fluid mt-2 vorschau-bild d-none" style="max-height: 180px;">
+            <img id="preview_vorne" src="" alt="Vorschau Vorderseite" class="img-fluid mt-2 vorschau-bild foto-zoom d-none" style="max-height: 180px;" tabindex="0" role="button">
           </div>
           <div class="col-sm-6">
             <label class="form-label" for="foto_hinten">Rückseite</label>
             <input type="file" id="foto_hinten" class="form-control" accept="image/jpeg,image/png,image/webp" capture="environment" data-datei
                    onchange="previewFoto(this, 'preview_hinten')">
-            <img id="preview_hinten" src="" alt="" class="img-fluid mt-2 vorschau-bild d-none" style="max-height: 180px;">
+            <img id="preview_hinten" src="" alt="Vorschau Rückseite" class="img-fluid mt-2 vorschau-bild foto-zoom d-none" style="max-height: 180px;" tabindex="0" role="button">
           </div>
         </div>
         {% else %}
@@ -47,7 +47,7 @@
               <div class="card-header">{{ "Vorderseite" if seite == "vorne" else "Rückseite" }}</div>
               <div class="card-body">
                 {% if foto %}
-                  <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}" class="mb-2">
+                  <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}" class="mb-2 foto-zoom" tabindex="0" role="button">
                   <form method="post" action="{{ url_for('foto_loeschen', id_=eintrag.id, seite=seite) }}" data-confirm="Foto wirklich löschen?">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="weiter" value="{{ url_for('saatgut_bearbeiten', id_=eintrag.id) }}">
