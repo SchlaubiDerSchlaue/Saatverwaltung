@@ -58,3 +58,105 @@ document.addEventListener("click", function (event) {
     vorschlaegeUebernehmen(JSON.parse(box.dataset.vorschlag));
   }
 });
+
+(function () {
+  var lightbox = document.getElementById("foto-lightbox");
+  if (!lightbox) return;
+
+  var bild = document.getElementById("foto-lightbox-bild");
+  var unterschrift = document.getElementById("foto-lightbox-unterschrift");
+  var schliessenBtn = lightbox.querySelector(".foto-lightbox-schliessen");
+  var zurueckBtn = lightbox.querySelector(".foto-lightbox-zurueck");
+  var weiterBtn = lightbox.querySelector(".foto-lightbox-weiter");
+  var fotos = [];
+  var index = 0;
+  var letzterFokus = null;
+
+  function fotoSichtbar(el) {
+    if (!el || !el.getAttribute("src") || el.classList.contains("d-none")) return false;
+    return el.getClientRects().length > 0;
+  }
+
+  function sichtbareFotos() {
+    return Array.prototype.filter.call(document.querySelectorAll("img.foto-zoom"), fotoSichtbar);
+  }
+
+  function zeigeFoto(neuIndex) {
+    if (!fotos.length) return;
+    index = (neuIndex + fotos.length) % fotos.length;
+    var aktuell = fotos[index];
+    bild.src = aktuell.currentSrc || aktuell.src;
+    bild.alt = aktuell.alt || "Vergrößertes Foto";
+    unterschrift.textContent = aktuell.getAttribute("data-unterschrift") || aktuell.alt || "";
+    var mehrere = fotos.length > 1;
+    zurueckBtn.hidden = !mehrere;
+    weiterBtn.hidden = !mehrere;
+  }
+
+  function oeffnen(startFoto) {
+    fotos = sichtbareFotos();
+    var start = fotos.indexOf(startFoto);
+    if (start < 0) return;
+    letzterFokus = document.activeElement;
+    zeigeFoto(start);
+    lightbox.hidden = false;
+    lightbox.setAttribute("aria-hidden", "false");
+    document.body.classList.add("foto-lightbox-offen");
+    schliessenBtn.focus();
+  }
+
+  function schliessen() {
+    if (lightbox.hidden) return;
+    lightbox.hidden = true;
+    lightbox.setAttribute("aria-hidden", "true");
+    document.body.classList.remove("foto-lightbox-offen");
+    bild.removeAttribute("src");
+    if (letzterFokus && typeof letzterFokus.focus === "function") letzterFokus.focus();
+  }
+
+  document.addEventListener("click", function (event) {
+    var ziel = event.target;
+    if (!ziel || !ziel.closest) return;
+    if (ziel.closest("button, a, input, label, form, select, textarea")) return;
+    var foto = ziel.closest("img.foto-zoom");
+    if (!foto || !fotoSichtbar(foto)) return;
+    event.preventDefault();
+    oeffnen(foto);
+  });
+
+  document.addEventListener("keydown", function (event) {
+    var foto = event.target && event.target.closest ? event.target.closest("img.foto-zoom") : null;
+    if (foto && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      oeffnen(foto);
+      return;
+    }
+    if (lightbox.hidden) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      schliessen();
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      zeigeFoto(index - 1);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      zeigeFoto(index + 1);
+    }
+  });
+
+  schliessenBtn.addEventListener("click", function (event) {
+    event.stopPropagation();
+    schliessen();
+  });
+  zurueckBtn.addEventListener("click", function (event) {
+    event.stopPropagation();
+    zeigeFoto(index - 1);
+  });
+  weiterBtn.addEventListener("click", function (event) {
+    event.stopPropagation();
+    zeigeFoto(index + 1);
+  });
+  lightbox.addEventListener("click", function (event) {
+    if (event.target === lightbox) schliessen();
+  });
+})();

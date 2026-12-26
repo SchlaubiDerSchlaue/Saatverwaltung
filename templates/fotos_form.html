@@ -17,7 +17,7 @@
           <div class="card-header">{{ "Vorderseite" if seite == "vorne" else "Rückseite" }}</div>
           <div class="card-body">
             {% if foto %}
-              <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}" class="mb-2">
+              <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}" class="mb-2 foto-zoom" data-unterschrift="{{ eintrag.name }} · {{ 'Vorderseite' if seite == 'vorne' else 'Rückseite' }}" tabindex="0" role="button" aria-label="{{ 'Vorderseite' if seite == 'vorne' else 'Rückseite' }} vergrößern">
               <p class="text-muted small mb-2">Hochgeladen: {{ foto.hochgeladen_am }}</p>
               <form method="post" action="{{ url_for('foto_loeschen', id_=eintrag.id, seite=seite) }}" data-confirm="Foto wirklich löschen?">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

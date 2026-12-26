@@ -61,7 +61,7 @@
         <td data-value="{{ e.name }}">
           <div class="saat-name">
             {% if foto %}
-              <img class="saat-foto" src="{{ url_for('static', filename=foto.dateiname) }}" alt="">
+              <img class="saat-foto foto-zoom" src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ e.name }}" data-unterschrift="{{ e.name }} · Vorderseite" tabindex="0" role="button" aria-label="Foto von {{ e.name }} vergrößern">
             {% else %}
               <span class="saat-platzhalter">{{ e.name[:1] }}</span>
             {% endif %}
@@ -103,7 +103,7 @@
     <div class="d-flex justify-content-between align-items-start gap-2">
       <div class="saat-name">
         {% if foto %}
-          <img class="saat-foto" src="{{ url_for('static', filename=foto.dateiname) }}" alt="">
+          <img class="saat-foto foto-zoom" src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ e.name }}" data-unterschrift="{{ e.name }} · Vorderseite" tabindex="0" role="button" aria-label="Foto von {{ e.name }} vergrößern">
         {% else %}
           <span class="saat-platzhalter">{{ e.name[:1] }}</span>
         {% endif %}

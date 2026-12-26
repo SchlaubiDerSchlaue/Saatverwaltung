@@ -424,6 +424,67 @@ def test_anmeldesperre_gilt_pro_weitergeleiteter_adresse(client):
     assert frei.status_code == 302
 
 
+def fotos_an_eintrag_haengen(eintrag):
+    data = saat.load_data()
+    aktuell = saat.find_by_id(data["saatgut"], eintrag["id"])
+    aktuell["fotos"] = [
+        {
+            "seite": "vorne",
+            "dateiname": f"fotos/{eintrag['id']}/vorne.jpg",
+            "hochgeladen_am": "2026-01-01T12:00:00",
+        },
+        {
+            "seite": "hinten",
+            "dateiname": f"fotos/{eintrag['id']}/hinten.jpg",
+            "hochgeladen_am": "2026-01-01T12:00:00",
+        },
+    ]
+    saat.save_data(data)
+    return aktuell
+
+
+def test_fotoansichten_bieten_vergroesserung(client):
+    anlegen(client)
+    eintrag = fotos_an_eintrag_haengen(erster_eintrag())
+    seiten = [
+        client.get("/bestand").get_data(as_text=True),
+        client.get(f"/saatgut/{eintrag['id']}").get_data(as_text=True),
+        client.get(f"/saatgut/{eintrag['id']}/bearbeiten").get_data(as_text=True),
+        client.get(f"/saatgut/{eintrag['id']}/fotos").get_data(as_text=True),
+        client.get("/saatgut/neu").get_data(as_text=True),
+    ]
+    for html in seiten:
+        assert 'id="foto-lightbox"' in html
+        assert "foto-lightbox-schliessen" in html
+        assert "foto-lightbox-zurueck" in html
+        assert "foto-lightbox-weiter" in html
+        assert "foto-zoom" in html
+    detail = seiten[1]
+    bearbeiten = seiten[2]
+    fotos = seiten[3]
+    neu = seiten[4]
+    assert "Tomate · Vorderseite" in detail
+    assert "Tomate · Rückseite" in detail
+    assert "Vorderseite vergrößern" in bearbeiten
+    assert "Rückseite vergrößern" in fotos
+    assert 'id="preview_vorne"' in neu
+    assert "foto-zoom" in neu
+    assert "Löschen" in bearbeiten
+    assert "Löschen" in fotos
+
+
+def test_lightbox_skript_und_stil_sind_vorhanden():
+    wurzel = os.path.dirname(os.path.dirname(__file__))
+    js = open(os.path.join(wurzel, "static", "app.js"), encoding="utf-8").read()
+    css = open(os.path.join(wurzel, "static", "style.css"), encoding="utf-8").read()
+    assert "foto-lightbox" in js
+    assert "Escape" in js
+    assert "ArrowLeft" in js
+    assert "ArrowRight" in js
+    assert "cursor: zoom-in" in css
+    assert ".foto-lightbox" in css
+
+
 def test_weitergeleitete_adresse_wird_ohne_lokalen_proxy_ignoriert(client):
     abmelden(client)
     direkt = {"environ_base": {"REMOTE_ADDR": "198.51.100.20"}}
