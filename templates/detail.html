@@ -53,7 +53,7 @@
           <div class="card-header">{{ "Vorderseite" if seite == "vorne" else "Rückseite" }}</div>
           <div class="card-body">
             {% if foto %}
-              <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}">
+              <img src="{{ url_for('static', filename=foto.dateiname) }}" alt="Foto {{ seite }}" class="foto-zoom" tabindex="0" role="button">
             {% else %}
               <p class="text-muted mb-0">Kein Foto.</p>
             {% endif %}
