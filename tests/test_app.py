@@ -148,8 +148,18 @@ def test_export_enthaelt_bestand(client):
     assert antwort.data[:2] == b"PK"
 
 
+def fixture_pfad(*teile):
+    return os.path.join(os.path.dirname(__file__), "fixtures", *teile)
+
+
+def jpeg_ohne_exif(pfad, groesse=(80, 120), farbe="green"):
+    bild = Image.new("RGB", groesse, farbe)
+    bild.save(pfad, format="JPEG", quality=85)
+    return pfad
+
+
 def test_ocr_dreht_handyfoto_und_findet_ablauf():
-    pfad = os.path.join(os.path.dirname(os.path.dirname(__file__)), "static", "fotos", "57590ae8-1adb-471e-92d8-625cbfa7596e", "hinten.jpg")
+    pfad = fixture_pfad("ocr-beispiel.jpg")
     text = saat.ocr_text_von_pfad(pfad)
     assert "Andenbeeren" in text or "Physalis" in text
     vorschlag = saat.analysiere_text(text)
@@ -564,15 +574,9 @@ def test_andenbeeren_felder_werden_normalisiert():
     assert samen["einheit"] == "Stück"
 
 
-def test_ki_foto_wird_vor_dem_senden_verkleinert():
-    pfad = os.path.join(
-        os.path.dirname(os.path.dirname(__file__)),
-        "static",
-        "fotos",
-        "57590ae8-1adb-471e-92d8-625cbfa7596e",
-        "hinten.jpg",
-    )
-    media_type, daten = saat.ki_bild_kodieren(pfad)
+def test_ki_foto_wird_vor_dem_senden_verkleinert(tmp_path):
+    pfad = jpeg_ohne_exif(tmp_path / "gross.jpg", groesse=(4032, 2268))
+    media_type, daten = saat.ki_bild_kodieren(str(pfad))
     assert media_type == "image/jpeg"
     roh = __import__("base64").standard_b64decode(daten)
     bild = Image.open(io.BytesIO(roh))
@@ -641,15 +645,9 @@ def test_ki_route_zeigt_deutschen_fehler(client, monkeypatch):
     assert "abgeschnitten" in gelesen.get_json()["error"]
 
 
-def test_ki_openrouter_anfrage_und_antwort(client, monkeypatch):
+def test_ki_openrouter_anfrage_und_antwort(client, monkeypatch, tmp_path):
     ki_zugang_setzen()
-    pfad = os.path.join(
-        os.path.dirname(os.path.dirname(__file__)),
-        "static",
-        "fotos",
-        "57590ae8-1adb-471e-92d8-625cbfa7596e",
-        "vorne.jpg",
-    )
+    pfad = jpeg_ohne_exif(tmp_path / "vorne.jpg")
     gesehen = {}
 
     class FakeAntwort:
@@ -691,7 +689,7 @@ def test_ki_openrouter_anfrage_und_antwort(client, monkeypatch):
         })
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
-    daten = saat.ki_bilder_lesen([pfad])
+    daten = saat.ki_bilder_lesen([str(pfad)])
     felder = saat.normalisiere_ki_daten(daten)
     assert gesehen["url"] == "https://openrouter.ai/api/v1/chat/completions"
     assert gesehen["nutzlast"]["model"] == "mistralai/mistral-5-nano"
