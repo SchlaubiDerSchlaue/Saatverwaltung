@@ -1,0 +1,31 @@
+{% macro foto_wahl(feld_id, name=None, required=false, aria_label="", preview_id="", extra_class="") %}
+<div class="foto-wahl{% if extra_class %} {{ extra_class }}{% endif %}" data-foto-wahl>
+  <input type="file"
+         id="{{ feld_id }}"
+         {% if name %}name="{{ name }}"{% endif %}
+         class="form-control foto-wahl-datei"
+         accept="image/jpeg,image/png,image/webp"
+         {% if required %}required data-foto-pflicht{% endif %}
+         {% if aria_label %}aria-label="{{ aria_label }}"{% endif %}
+         data-datei
+         {% if preview_id %}data-vorschau="{{ preview_id }}"{% endif %}>
+  <div class="foto-wahl-aktionen" data-foto-wahl-aktionen hidden>
+    <button type="button" class="btn btn-outline-success" data-foto-quelle="kamera">Foto aufnehmen</button>
+    <button type="button" class="btn btn-outline-secondary" data-foto-quelle="galerie">Aus Galerie wählen</button>
+    <span class="foto-wahl-name text-muted small" data-datei-name="{{ feld_id }}">Keine Datei gewählt</span>
+  </div>
+  <input type="file"
+         class="foto-wahl-quelle"
+         accept="image/jpeg,image/png,image/webp"
+         capture="environment"
+         data-foto-kamera
+         tabindex="-1"
+         aria-hidden="true">
+  <input type="file"
+         class="foto-wahl-quelle"
+         accept="image/jpeg,image/png,image/webp"
+         data-foto-galerie
+         tabindex="-1"
+         aria-hidden="true">
+</div>
+{% endmacro %}

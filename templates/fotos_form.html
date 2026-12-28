@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_foto_wahl.html" import foto_wahl %}
 {% block title %}Fotos – {{ eintrag.name }} – Saatverwaltung{% endblock %}
 
 {% block content %}
@@ -30,7 +31,7 @@
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
               <input type="hidden" name="seite" value="{{ seite }}">
               <div class="mb-2">
-                <input type="file" name="foto" class="form-control" accept="image/jpeg,image/png,image/webp" required aria-label="Foto auswählen">
+                {{ foto_wahl("foto_" ~ seite, name="foto", required=true, aria_label="Foto auswählen") }}
               </div>
               <button type="submit" class="btn btn-sm btn-success">{{ "Ersetzen" if foto else "Hochladen" }}</button>
             </form>
