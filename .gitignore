@@ -3,3 +3,7 @@ __pycache__/
 *.pyc
 data/
 .env/
+
+# Hochgeladene Saatfotos bleiben lokal und gehören nicht ins Repository.
+static/fotos/*
+!static/fotos/.gitkeep
