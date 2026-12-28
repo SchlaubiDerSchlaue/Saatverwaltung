@@ -147,7 +147,7 @@
 <div class="panel mt-4">
   <div class="p-3 p-md-4">
     <h2 class="h5">Sicherung</h2>
-    <p class="lead-text small">Die Sicherung enthält den Bestand und die Fotos. Beim Einspielen wird der aktuelle Bestand vorher gesichert und dann ersetzt.</p>
+    <p class="lead-text small">Die Sicherung enthält den Bestand, die Beete und die Fotos. Beim Einspielen wird der aktuelle Stand vorher gesichert und dann ersetzt. Ältere Sicherungen ohne Beete lassen die vorhandenen Beete unverändert.</p>
     <div class="d-flex flex-wrap gap-2 align-items-center">
       <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('exportieren') }}">Sicherung herunterladen</a>
       <form method="post" action="{{ url_for('importieren') }}" enctype="multipart/form-data" class="d-flex flex-wrap gap-2 align-items-center" data-confirm="Den aktuellen Bestand durch diese Sicherung ersetzen?">

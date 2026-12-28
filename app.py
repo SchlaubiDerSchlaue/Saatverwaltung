@@ -29,6 +29,7 @@ from flask.sessions import SecureCookieSessionInterface
 from PIL import Image, ImageOps, UnidentifiedImageError
 from werkzeug.middleware.proxy_fix import ProxyFix
 
+import beete
 import konto
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -230,6 +231,10 @@ def fotos_dir(mandant_id: str | None = None) -> str:
     return os.path.join(mandant_daten_dir(mandant_id), "fotos")
 
 
+def beete_lock_file(mandant_id: str | None = None) -> str:
+    return os.path.join(mandant_daten_dir(mandant_id), "beete.lock")
+
+
 def sitzung_mandant_setzen(benutzer: dict, mandant_id: str | None = None) -> str | None:
     erlaubt = konto.mandanten_fuer_benutzer(benutzer)
     erlaubt_ids = {m["id"] for m in erlaubt}
@@ -263,6 +268,8 @@ def vorlagen_werte():
         "ist_mandanten_admin": rolle == "admin",
         "aktuelle_seite": request.endpoint,
         "foto_url": foto_url,
+        "beet_typen": beete.TYPEN,
+        "bepflanzung_status": beete.STATUS,
     }
 
 
@@ -310,6 +317,18 @@ def daten_sperre(mandant_id: str | None = None):
     verzeichnis = mandant_daten_dir(mandant_id)
     os.makedirs(verzeichnis, exist_ok=True)
     with open(lock_file(mandant_id), "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def beete_sperre(mandant_id: str | None = None):
+    verzeichnis = mandant_daten_dir(mandant_id)
+    os.makedirs(verzeichnis, exist_ok=True)
+    with open(beete_lock_file(mandant_id), "a+", encoding="utf-8") as lock_f:
         fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
         try:
             yield
@@ -1761,11 +1780,14 @@ def saatgut_detail(id_):
     if not ist_uuid(id_):
         flash("Saatgut nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
-    eintrag = find_by_id(load_data()["saatgut"], id_)
+    data = load_data()
+    eintrag = find_by_id(data["saatgut"], id_)
     if eintrag is None:
         flash("Saatgut nicht gefunden.", "danger")
         return redirect(url_for("bestand"))
-    return render_template("detail.html", eintrag=anreichern(eintrag))
+    karte = beete.saatgut_karte(data["saatgut"])
+    verwendung = beete.beete_fuer_saatgut(beete.load_beete()["beete"], id_, karte)
+    return render_template("detail.html", eintrag=anreichern(eintrag), beet_verwendung=verwendung)
 
 
 @app.route("/saatgut/<id_>/bearbeiten", methods=["GET", "POST"])
@@ -2151,13 +2173,357 @@ def saatgut_neu_via_foto():
     return redirect(url_for("saatgut_neu"))
 
 
+def _saatgut_karte() -> dict:
+    return beete.saatgut_karte(load_data()["saatgut"])
+
+
+def _beet_seite(beet: dict, saison: int | None = None):
+    karte = _saatgut_karte()
+    angereichert = beete.beet_anreichern(beet, karte)
+    jahr = saison if saison is not None else beete.aktuelle_saison()
+    aktuelle = beete.pflanzungen_nach_saison(angereichert["bepflanzungen"], jahr)
+    historie = beete.historie_gruppen(angereichert["bepflanzungen"], jahr)
+    quelle = None
+    vorher = [eintrag[0] for eintrag in historie if eintrag[0] < jahr]
+    if vorher:
+        quelle = vorher[0]
+    saatgut = sorted(load_data()["saatgut"], key=lambda e: (e.get("name") or "").lower())
+    return render_template(
+        "beet_detail.html",
+        beet=angereichert,
+        saison=jahr,
+        aktuelle_pflanzungen=aktuelle,
+        historie=historie,
+        historie_quelle=quelle,
+        saatgut=saatgut,
+        aktuelle_saison=beete.aktuelle_saison(),
+    )
+
+
+def _saison_aus_anfrage(wert, standard=None):
+    return beete.parse_saison(wert, standard if standard is not None else beete.aktuelle_saison())
+
+
+@app.route("/beete")
+@login_erforderlich
+def beete_liste():
+    data = beete.load_beete()
+    karte = _saatgut_karte()
+    suche = request.args.get("suche", "").strip().lower()
+    filter_typ = request.args.get("typ", "alle")
+    if filter_typ not in ("alle",) + beete.TYP_IDS:
+        filter_typ = "alle"
+    jahr = beete.aktuelle_saison()
+    eintraege = []
+    for beet in data["beete"]:
+        angereichert = beete.beet_anreichern(beet, karte)
+        aktuelle = beete.pflanzungen_nach_saison(angereichert["bepflanzungen"], jahr)
+        angereichert["aktuelle_pflanzungen"] = aktuelle
+        eintraege.append(angereichert)
+    alle = list(eintraege)
+    if suche:
+        eintraege = [
+            b for b in eintraege
+            if suche in (b.get("name") or "").lower()
+            or suche in (b.get("standort") or "").lower()
+            or suche in (b.get("notizen") or "").lower()
+            or suche in (b.get("typ_name") or "").lower()
+        ]
+    if filter_typ != "alle":
+        eintraege = [b for b in eintraege if b.get("typ") == filter_typ]
+    eintraege.sort(key=lambda b: (b.get("name") or "").lower())
+    return render_template(
+        "beete.html",
+        beete=eintraege,
+        suche=request.args.get("suche", "").strip(),
+        filter_typ=filter_typ,
+        anzahl=len(alle),
+        anzahl_bepflanzt=sum(1 for b in alle if b.get("aktuelle_pflanzungen")),
+        anzahl_leer=sum(1 for b in alle if not b.get("aktuelle_pflanzungen")),
+        aktuelle_saison=jahr,
+    )
+
+
+@app.route("/beete/neu", methods=["GET", "POST"])
+@login_erforderlich
+def beet_neu():
+    if request.method == "POST":
+        felder, fehler = beete.pruefe_beet(request.form)
+        if fehler:
+            flash(fehler, "danger")
+            return render_template("beet_form.html", beet=request.form, modus="neu")
+        jetzt = datetime.now().isoformat(timespec="seconds")
+        with beete_sperre():
+            data = beete.load_beete()
+            eintrag = {
+                "id": str(uuid.uuid4()),
+                **felder,
+                "erstellt_am": jetzt,
+                "geaendert_am": jetzt,
+                "bepflanzungen": [],
+            }
+            data["beete"].append(eintrag)
+            beete.save_beete(data)
+        flash(f'"{felder["name"]}" wurde angelegt.', "success")
+        return redirect(url_for("beet_detail", id_=eintrag["id"]))
+    return render_template("beet_form.html", beet={"typ": "beet"}, modus="neu")
+
+
+@app.route("/beete/<id_>")
+@login_erforderlich
+def beet_detail(id_):
+    if not ist_uuid(id_):
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    beet = beete.finde_beet(beete.load_beete(), id_)
+    if beet is None:
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    saison, fehler = _saison_aus_anfrage(request.args.get("saison"))
+    if fehler:
+        flash(fehler, "danger")
+        saison = beete.aktuelle_saison()
+    return _beet_seite(beet, saison)
+
+
+@app.route("/beete/<id_>/bearbeiten", methods=["GET", "POST"])
+@login_erforderlich
+def beet_bearbeiten(id_):
+    if not ist_uuid(id_):
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        if request.method == "POST":
+            felder, fehler = beete.pruefe_beet(request.form)
+            if fehler:
+                flash(fehler, "danger")
+                return render_template("beet_form.html", beet={**beet, **request.form}, modus="bearbeiten")
+            beet.update(felder)
+            beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+            beete.save_beete(data)
+            flash(f'"{felder["name"]}" wurde aktualisiert.', "success")
+            return redirect(url_for("beet_detail", id_=id_))
+    return render_template("beet_form.html", beet=beet, modus="bearbeiten")
+
+
+@app.route("/beete/<id_>/loeschen", methods=["POST"])
+@login_erforderlich
+def beet_loeschen(id_):
+    if not ist_uuid(id_):
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        data["beete"] = [b for b in data["beete"] if b.get("id") != id_]
+        beete.save_beete(data)
+    flash(f'"{beet["name"]}" wurde gelöscht. Das Saatgut bleibt erhalten.', "success")
+    return redirect(url_for("beete_liste"))
+
+
+def _redirect_beet(id_, saison=None):
+    if saison:
+        return redirect(url_for("beet_detail", id_=id_, saison=saison))
+    return redirect(url_for("beet_detail", id_=id_))
+
+
+@app.route("/beete/<id_>/bepflanzungen", methods=["POST"])
+@login_erforderlich
+def pflanzungen_anlegen(id_):
+    if not ist_uuid(id_):
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    saison, fehler = _saison_aus_anfrage(request.form.get("saison"))
+    if fehler:
+        flash(fehler, "danger")
+        return _redirect_beet(id_)
+    status, fehler = beete.pruefe_status(request.form.get("status"))
+    if fehler:
+        flash(fehler, "danger")
+        return _redirect_beet(id_, saison)
+    datum, fehler = beete.parse_datum(request.form.get("datum"))
+    if fehler:
+        flash(fehler, "danger")
+        return _redirect_beet(id_, saison)
+    notizen = str(request.form.get("notizen") or "").strip()
+    if len(notizen) > beete.NOTIZ_MAX:
+        flash("Die Notiz ist zu lang.", "danger")
+        return _redirect_beet(id_, saison)
+    ids = beete.saatgut_ids_aus(request.form)
+    if not ids:
+        flash("Bitte mindestens ein Saatgut auswählen.", "danger")
+        return _redirect_beet(id_, saison)
+    karte = _saatgut_karte()
+    fehlend = [kennung for kennung in ids if kennung not in karte]
+    if fehlend:
+        flash("Mindestens ein gewähltes Saatgut wurde nicht gefunden.", "danger")
+        return _redirect_beet(id_, saison)
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        for kennung in ids:
+            beet.setdefault("bepflanzungen", []).append(
+                beete.neue_pflanzung(karte[kennung], status, saison, datum, notizen)
+            )
+        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beete.save_beete(data)
+    flash("Die Bepflanzung wurde eingetragen.", "success")
+    return _redirect_beet(id_, saison)
+
+
+@app.route("/beete/<id_>/bepflanzungen/<pflanzung_id>", methods=["POST"])
+@login_erforderlich
+def pflanzung_aktualisieren(id_, pflanzung_id):
+    if not ist_uuid(id_) or not ist_uuid(pflanzung_id):
+        flash("Bepflanzung nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    sicht = request.form.get("saison_ansicht")
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        pflanzung = beete.finde_pflanzung(beet, pflanzung_id)
+        if pflanzung is None:
+            flash("Bepflanzung nicht gefunden.", "danger")
+            return _redirect_beet(id_, sicht)
+        if "status" in request.form:
+            status, fehler = beete.pruefe_status(request.form.get("status"), pflanzung.get("status") or "geplant")
+            if fehler:
+                flash(fehler, "danger")
+                return _redirect_beet(id_, sicht)
+            if status != pflanzung.get("status") and not request.form.get("datum") and not pflanzung.get("datum"):
+                pflanzung["datum"] = date.today().isoformat()
+            pflanzung["status"] = status
+        if "saison" in request.form:
+            saison, fehler = beete.parse_saison(request.form.get("saison"), pflanzung.get("saison"))
+            if fehler:
+                flash(fehler, "danger")
+                return _redirect_beet(id_, sicht)
+            pflanzung["saison"] = saison
+        if "datum" in request.form:
+            datum, fehler = beete.parse_datum(request.form.get("datum"))
+            if fehler:
+                flash(fehler, "danger")
+                return _redirect_beet(id_, sicht)
+            pflanzung["datum"] = datum
+        if "notizen" in request.form:
+            notizen = str(request.form.get("notizen") or "").strip()
+            if len(notizen) > beete.NOTIZ_MAX:
+                flash("Die Notiz ist zu lang.", "danger")
+                return _redirect_beet(id_, sicht)
+            pflanzung["notizen"] = notizen
+        pflanzung["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beet["geaendert_am"] = pflanzung["geaendert_am"]
+        beete.save_beete(data)
+    flash("Die Bepflanzung wurde aktualisiert.", "success")
+    ziel_saison = pflanzung.get("saison") if "saison" in request.form else sicht
+    return _redirect_beet(id_, ziel_saison)
+
+
+@app.route("/beete/<id_>/bepflanzungen/<pflanzung_id>/loeschen", methods=["POST"])
+@login_erforderlich
+def pflanzung_loeschen(id_, pflanzung_id):
+    if not ist_uuid(id_) or not ist_uuid(pflanzung_id):
+        flash("Bepflanzung nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    sicht = request.form.get("saison_ansicht")
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        vorher = len(beet.get("bepflanzungen") or [])
+        beet["bepflanzungen"] = [p for p in beet.get("bepflanzungen") or [] if p.get("id") != pflanzung_id]
+        if len(beet["bepflanzungen"]) == vorher:
+            flash("Bepflanzung nicht gefunden.", "danger")
+            return _redirect_beet(id_, sicht)
+        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beete.save_beete(data)
+    flash("Die Bepflanzung wurde entfernt.", "success")
+    return _redirect_beet(id_, sicht)
+
+
+@app.route("/beete/<id_>/saison-uebernehmen", methods=["POST"])
+@login_erforderlich
+def saison_uebernehmen(id_):
+    if not ist_uuid(id_):
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    quelle, fehler = beete.parse_saison(request.form.get("quelle"))
+    if fehler:
+        flash(fehler, "danger")
+        return _redirect_beet(id_)
+    ziel, fehler = beete.parse_saison(request.form.get("ziel"))
+    if fehler:
+        flash(fehler, "danger")
+        return _redirect_beet(id_)
+    if quelle == ziel:
+        flash("Quelle und Ziel der Saison müssen verschieden sein.", "danger")
+        return _redirect_beet(id_, ziel)
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        vorhandene = {
+            p.get("saatgut_id")
+            for p in beet.get("bepflanzungen") or []
+            if int(p.get("saison") or 0) == ziel
+        }
+        kopiert = 0
+        karte = _saatgut_karte()
+        for pflanzung in list(beet.get("bepflanzungen") or []):
+            if int(pflanzung.get("saison") or 0) != quelle:
+                continue
+            if pflanzung.get("saatgut_id") in vorhandene:
+                continue
+            saat = {
+                "id": pflanzung.get("saatgut_id"),
+                "name": pflanzung.get("saatgut_name") or "",
+                "sorte": pflanzung.get("saatgut_sorte") or "",
+            }
+            lebend = karte.get(pflanzung.get("saatgut_id"))
+            if lebend:
+                saat = lebend
+            beet.setdefault("bepflanzungen", []).append(
+                beete.neue_pflanzung(saat, "geplant", ziel, "", pflanzung.get("notizen") or "")
+            )
+            vorhandene.add(pflanzung.get("saatgut_id"))
+            kopiert += 1
+        if kopiert:
+            beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+            beete.save_beete(data)
+    if kopiert:
+        flash(f"{kopiert} Eintrag{'e' if kopiert != 1 else ''} aus Saison {quelle} als geplant übernommen.", "success")
+    else:
+        flash("Es gab nichts zu übernehmen.", "info")
+    return _redirect_beet(id_, ziel)
+
+
 @app.route("/export")
 @admin_erforderlich
 def exportieren():
     puffer = io.BytesIO()
     data = load_data()
+    beet_daten = beete.load_beete()
     with zipfile.ZipFile(puffer, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("saatgut.json", json.dumps(data, ensure_ascii=False, indent=2))
+        zf.writestr("beete.json", json.dumps(beet_daten, ensure_ascii=False, indent=2))
         for eintrag in data.get("saatgut", []):
             try:
                 ordner = foto_verzeichnis(eintrag["id"])
@@ -2192,24 +2558,33 @@ def importieren():
             for eintrag in roh["saatgut"]:
                 if not ist_uuid(str(eintrag.get("id", ""))):
                     raise ValueError("Die Sicherung enthält eine ungültige Kennung.")
+            beet_roh = None
+            if "beete.json" in namen:
+                beet_roh = beete.pruefe_import_daten(json.loads(zf.read("beete.json").decode("utf-8")))
             with daten_sperre():
-                os.makedirs(backup_dir(), exist_ok=True)
-                if os.path.exists(data_file()):
-                    shutil.copy2(data_file(), os.path.join(backup_dir(), f"vor-import-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"))
-                for name in namen:
-                    if name == "saatgut.json" or name.endswith("/"):
-                        continue
-                    teile = name.split("/")
-                    if len(teile) != 3 or teile[0] != "fotos" or not ist_uuid(teile[1]):
-                        continue
-                    dateiname = os.path.basename(teile[2])
-                    if not dateiname or dateiname != teile[2]:
-                        continue
-                    ziel = os.path.join(foto_verzeichnis(teile[1]), dateiname)
-                    os.makedirs(os.path.dirname(ziel), exist_ok=True)
-                    with zf.open(name) as quelle, open(ziel, "wb") as ausgabe:
-                        shutil.copyfileobj(quelle, ausgabe)
-                save_data(roh)
+                with beete_sperre():
+                    os.makedirs(backup_dir(), exist_ok=True)
+                    zeitstempel = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    if os.path.exists(data_file()):
+                        shutil.copy2(data_file(), os.path.join(backup_dir(), f"vor-import-{zeitstempel}.json"))
+                    if beet_roh is not None and os.path.exists(beete.beete_datei()):
+                        shutil.copy2(beete.beete_datei(), os.path.join(backup_dir(), f"vor-import-beete-{zeitstempel}.json"))
+                    for name in namen:
+                        if name in {"saatgut.json", "beete.json"} or name.endswith("/"):
+                            continue
+                        teile = name.split("/")
+                        if len(teile) != 3 or teile[0] != "fotos" or not ist_uuid(teile[1]):
+                            continue
+                        dateiname = os.path.basename(teile[2])
+                        if not dateiname or dateiname != teile[2]:
+                            continue
+                        ziel = os.path.join(foto_verzeichnis(teile[1]), dateiname)
+                        os.makedirs(os.path.dirname(ziel), exist_ok=True)
+                        with zf.open(name) as quelle, open(ziel, "wb") as ausgabe:
+                            shutil.copyfileobj(quelle, ausgabe)
+                    save_data(roh)
+                    if beet_roh is not None:
+                        beete.save_beete(beet_roh)
     except (zipfile.BadZipFile, ValueError, json.JSONDecodeError, KeyError):
         flash("Die Sicherung konnte nicht gelesen werden.", "danger")
         return redirect(url_for("bestand"))
@@ -2237,6 +2612,14 @@ def api_index():
             "PATCH /api/v1/saatgut/<id>",
             "DELETE /api/v1/saatgut/<id>",
             "POST /api/v1/saatgut/<id>/verbrauch",
+            "GET /api/v1/beete",
+            "POST /api/v1/beete",
+            "GET /api/v1/beete/<id>",
+            "PATCH /api/v1/beete/<id>",
+            "DELETE /api/v1/beete/<id>",
+            "POST /api/v1/beete/<id>/bepflanzungen",
+            "PATCH /api/v1/beete/<id>/bepflanzungen/<pflanzung_id>",
+            "DELETE /api/v1/beete/<id>/bepflanzungen/<pflanzung_id>",
             "GET /api/v1/ki",
         ],
     })
@@ -2348,6 +2731,158 @@ def api_verbrauch(id_):
         eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
         save_data(data)
         return jsonify(_api_eintrag(eintrag))
+
+
+def _api_beet(beet: dict) -> dict:
+    return beete.beet_anreichern(beet, _saatgut_karte())
+
+
+def _api_pflanzung_felder(payload: dict, bestehend: dict | None = None) -> tuple[dict | None, str | None]:
+    bestehend = bestehend or {}
+    status, fehler = beete.pruefe_status(payload.get("status", bestehend.get("status", "geplant")))
+    if fehler:
+        return None, fehler
+    saison, fehler = beete.parse_saison(payload.get("saison", bestehend.get("saison")))
+    if fehler:
+        return None, fehler
+    datum, fehler = beete.parse_datum(payload.get("datum", bestehend.get("datum", "")))
+    if fehler:
+        return None, fehler
+    notizen = str(payload.get("notizen", bestehend.get("notizen", "")) or "").strip()
+    if len(notizen) > beete.NOTIZ_MAX:
+        return None, "Die Notiz ist zu lang."
+    return {"status": status, "saison": saison, "datum": datum, "notizen": notizen}, None
+
+
+@app.route("/api/v1/beete", methods=["GET", "POST"])
+def api_beete():
+    if request.method == "GET":
+        suche = request.args.get("suche", "").strip().lower()
+        liste = [_api_beet(b) for b in beete.load_beete()["beete"]]
+        if suche:
+            liste = [
+                b for b in liste
+                if suche in (b.get("name") or "").lower()
+                or suche in (b.get("standort") or "").lower()
+                or suche in (b.get("notizen") or "").lower()
+                or suche in (b.get("typ_name") or "").lower()
+            ]
+        return jsonify({"beete": liste})
+    payload = request.get_json(silent=True) or {}
+    felder, fehler = beete.pruefe_beet(payload)
+    if fehler:
+        return jsonify({"error": fehler}), 400
+    jetzt = datetime.now().isoformat(timespec="seconds")
+    with beete_sperre():
+        data = beete.load_beete()
+        eintrag = {
+            "id": str(uuid.uuid4()),
+            **felder,
+            "erstellt_am": jetzt,
+            "geaendert_am": jetzt,
+            "bepflanzungen": [],
+        }
+        data["beete"].append(eintrag)
+        beete.save_beete(data)
+    return jsonify(_api_beet(eintrag)), 201
+
+
+@app.route("/api/v1/beete/<id_>", methods=["GET", "PATCH", "DELETE"])
+def api_beet(id_):
+    if not ist_uuid(id_):
+        return jsonify({"error": "Beet nicht gefunden."}), 404
+    if request.method == "GET":
+        beet = beete.finde_beet(beete.load_beete(), id_)
+        if beet is None:
+            return jsonify({"error": "Beet nicht gefunden."}), 404
+        return jsonify(_api_beet(beet))
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return jsonify({"error": "Beet nicht gefunden."}), 404
+        if request.method == "DELETE":
+            data["beete"] = [b for b in data["beete"] if b.get("id") != id_]
+            beete.save_beete(data)
+            return jsonify({"ok": True})
+        payload = request.get_json(silent=True) or {}
+        zusammen = {
+            "name": payload.get("name", beet.get("name", "")),
+            "typ": payload.get("typ", beet.get("typ", "")),
+            "groesse": payload.get("groesse", beet.get("groesse", "")),
+            "standort": payload.get("standort", beet.get("standort", "")),
+            "notizen": payload.get("notizen", beet.get("notizen", "")),
+        }
+        felder, fehler = beete.pruefe_beet(zusammen)
+        if fehler:
+            return jsonify({"error": fehler}), 400
+        beet.update(felder)
+        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beete.save_beete(data)
+        return jsonify(_api_beet(beet))
+
+
+@app.route("/api/v1/beete/<id_>/bepflanzungen", methods=["POST"])
+def api_pflanzungen_anlegen(id_):
+    if not ist_uuid(id_):
+        return jsonify({"error": "Beet nicht gefunden."}), 404
+    payload = request.get_json(silent=True) or {}
+    felder, fehler = _api_pflanzung_felder(payload)
+    if fehler:
+        return jsonify({"error": fehler}), 400
+    ids = beete.saatgut_ids_aus(payload)
+    if not ids:
+        return jsonify({"error": "Bitte mindestens ein Saatgut auswählen."}), 400
+    karte = _saatgut_karte()
+    if any(kennung not in karte for kennung in ids):
+        return jsonify({"error": "Mindestens ein gewähltes Saatgut wurde nicht gefunden."}), 400
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return jsonify({"error": "Beet nicht gefunden."}), 404
+        angelegt = []
+        for kennung in ids:
+            pflanzung = beete.neue_pflanzung(
+                karte[kennung], felder["status"], felder["saison"], felder["datum"], felder["notizen"]
+            )
+            beet.setdefault("bepflanzungen", []).append(pflanzung)
+            angelegt.append(pflanzung)
+        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beete.save_beete(data)
+        antwort = _api_beet(beet)
+    antwort["angelegt"] = [beete.pflanzung_anreichern(p, karte) for p in angelegt]
+    return jsonify(antwort), 201
+
+
+@app.route("/api/v1/beete/<id_>/bepflanzungen/<pflanzung_id>", methods=["PATCH", "DELETE"])
+def api_pflanzung(id_, pflanzung_id):
+    if not ist_uuid(id_) or not ist_uuid(pflanzung_id):
+        return jsonify({"error": "Bepflanzung nicht gefunden."}), 404
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return jsonify({"error": "Beet nicht gefunden."}), 404
+        pflanzung = beete.finde_pflanzung(beet, pflanzung_id)
+        if pflanzung is None:
+            return jsonify({"error": "Bepflanzung nicht gefunden."}), 404
+        if request.method == "DELETE":
+            beet["bepflanzungen"] = [p for p in beet.get("bepflanzungen") or [] if p.get("id") != pflanzung_id]
+            beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+            beete.save_beete(data)
+            return jsonify({"ok": True})
+        payload = request.get_json(silent=True) or {}
+        felder, fehler = _api_pflanzung_felder(payload, pflanzung)
+        if fehler:
+            return jsonify({"error": fehler}), 400
+        if felder["status"] != pflanzung.get("status") and "datum" not in payload and not pflanzung.get("datum"):
+            felder["datum"] = date.today().isoformat()
+        pflanzung.update(felder)
+        pflanzung["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beet["geaendert_am"] = pflanzung["geaendert_am"]
+        beete.save_beete(data)
+        return jsonify(_api_beet(beet))
 
 
 @app.route("/api/v1/ki")

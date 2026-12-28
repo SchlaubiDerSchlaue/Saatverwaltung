@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "_beet_icon.html" import beet_icon %}
+{% block title %}{% if modus == "neu" %}Neues Beet{% else %}Beet bearbeiten{% endif %} – Saatverwaltung{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8">
+    <div class="mb-4 kopfzeile">
+      <p class="lead-text mb-1">{% if modus == "neu" %}Neues Beet{% else %}Angaben ändern{% endif %}</p>
+      <h1 class="seitentitel">{% if modus == "neu" %}Neues Beet anlegen{% else %}{{ beet.name }} bearbeiten{% endif %}</h1>
+    </div>
+
+    <form method="post" class="formular-panel" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3">
+        <label for="name" class="form-label">Name <span class="text-danger">*</span></label>
+        <input type="text" id="name" name="name" class="form-control" required maxlength="80" value="{{ beet.name or '' }}">
+      </div>
+
+      <fieldset class="mb-3">
+        <legend class="form-label">Art <span class="text-danger">*</span></legend>
+        <div class="typ-wahl" role="radiogroup" aria-label="Beetart">
+          {% for kennung, name in beet_typen %}
+          <label class="typ-karte">
+            <input type="radio" name="typ" value="{{ kennung }}" {% if (beet.typ or 'beet') == kennung %}checked{% endif %} required>
+            {{ beet_icon(kennung, "beet-icon-wahl") }}
+            <span>{{ name }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </fieldset>
+
+      <div class="row">
+        <div class="col-sm-6 mb-3">
+          <label for="groesse" class="form-label">Größe</label>
+          <input type="text" id="groesse" name="groesse" class="form-control" maxlength="80" placeholder="z. B. 2 × 1 m" value="{{ beet.groesse or '' }}">
+        </div>
+        <div class="col-sm-6 mb-3">
+          <label for="standort" class="form-label">Standort</label>
+          <input type="text" id="standort" name="standort" class="form-control" maxlength="80" placeholder="z. B. hinterm Haus" value="{{ beet.standort or '' }}">
+        </div>
+      </div>
+      <div class="mb-3">
+        <label for="notizen" class="form-label">Notizen</label>
+        <textarea id="notizen" name="notizen" class="form-control" rows="3" maxlength="1000">{{ beet.notizen or '' }}</textarea>
+      </div>
+      <div class="d-flex flex-wrap gap-2">
+        <button type="submit" class="btn btn-success">{% if modus == "neu" %}Speichern{% else %}Aktualisieren{% endif %}</button>
+        {% if modus == "neu" %}
+          <a href="{{ url_for('beete_liste') }}" class="btn btn-outline-secondary">Abbrechen</a>
+        {% else %}
+          <a href="{{ url_for('beet_detail', id_=beet.id) }}" class="btn btn-outline-secondary">Abbrechen</a>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}

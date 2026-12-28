@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% from "_beet_icon.html" import beet_icon %}
+{% block title %}{{ beet.name }} – Saatverwaltung{% endblock %}
+
+{% macro pflanzung_zeile(p, bearbeitbar) %}
+<article class="pflanzung-karte">
+  <div class="pflanzung-kopf">
+    <div>
+      {% if p.saatgut_vorhanden %}
+        <a href="{{ url_for('saatgut_detail', id_=p.saatgut_id) }}"><strong>{{ p.anzeige_name }}</strong></a>
+      {% else %}
+        <strong>{{ p.anzeige_name }}</strong>
+        <span class="badge badge-status leer ms-1">Saatgut gelöscht</span>
+      {% endif %}
+      {% if p.anzeige_sorte %}<div class="text-muted small">{{ p.anzeige_sorte }}</div>{% endif %}
+    </div>
+    <span class="badge badge-status {{ p.status }}">{{ p.status_name }}</span>
+  </div>
+  <p class="small text-muted mb-2">
+    Saison {{ p.saison }}{% if p.datum %} · {{ p.datum }}{% endif %}{% if p.notizen %} · {{ p.notizen }}{% endif %}
+  </p>
+  {% if bearbeitbar %}
+  <form method="post" action="{{ url_for('pflanzung_aktualisieren', id_=beet.id, pflanzung_id=p.id) }}" class="pflanzung-status">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="saison_ansicht" value="{{ saison }}">
+    <label class="visually-hidden" for="status-{{ p.id }}">Status</label>
+    <select class="form-select form-select-sm" id="status-{{ p.id }}" name="status" onchange="this.form.submit()">
+      {% for kennung, name in bepflanzung_status %}
+      <option value="{{ kennung }}" {% if p.status == kennung %}selected{% endif %}>{{ name }}</option>
+      {% endfor %}
+    </select>
+    <noscript><button class="btn btn-sm btn-outline-secondary" type="submit">Status speichern</button></noscript>
+  </form>
+  <details class="pflanzung-details mt-2">
+    <summary>Angaben ändern</summary>
+    <form method="post" action="{{ url_for('pflanzung_aktualisieren', id_=beet.id, pflanzung_id=p.id) }}" class="mt-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="saison_ansicht" value="{{ saison }}">
+      <input type="hidden" name="status" value="{{ p.status }}">
+      <div class="row g-2">
+        <div class="col-sm-4">
+          <label class="form-label" for="saison-{{ p.id }}">Saison</label>
+          <input class="form-control form-control-sm" type="number" id="saison-{{ p.id }}" name="saison" min="1990" max="2100" value="{{ p.saison }}">
+        </div>
+        <div class="col-sm-4">
+          <label class="form-label" for="datum-{{ p.id }}">Datum</label>
+          <input class="form-control form-control-sm" type="date" id="datum-{{ p.id }}" name="datum" value="{{ p.datum or '' }}">
+        </div>
+        <div class="col-sm-4">
+          <label class="form-label" for="notiz-{{ p.id }}">Notiz</label>
+          <input class="form-control form-control-sm" type="text" id="notiz-{{ p.id }}" name="notizen" maxlength="1000" value="{{ p.notizen or '' }}">
+        </div>
+      </div>
+      <div class="d-flex flex-wrap gap-2 mt-2">
+        <button class="btn btn-sm btn-success" type="submit">Speichern</button>
+      </div>
+    </form>
+    <form method="post" action="{{ url_for('pflanzung_loeschen', id_=beet.id, pflanzung_id=p.id) }}" class="mt-2" data-confirm="Diese Bepflanzung wirklich entfernen?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="saison_ansicht" value="{{ saison }}">
+      <button class="btn btn-sm btn-outline-danger" type="submit">Entfernen</button>
+    </form>
+  </details>
+  {% endif %}
+</article>
+{% endmacro %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-start gap-2 mb-3 kopfzeile">
+  <div>
+    <p class="lead-text mb-1">{{ beet.typ_name }}{% if beet.standort %} · {{ beet.standort }}{% endif %}</p>
+    <div class="saat-name">
+      {{ beet_icon(beet.typ, "beet-icon-detail") }}
+      <h1 class="seitentitel">{{ beet.name }}</h1>
+    </div>
+  </div>
+  <div class="d-flex flex-wrap gap-2">
+    <a class="btn btn-outline-secondary" href="{{ url_for('beet_bearbeiten', id_=beet.id) }}">Bearbeiten</a>
+    <a class="btn btn-outline-secondary" href="{{ url_for('beete_liste') }}">Zurück</a>
+  </div>
+</div>
+
+<dl class="row mb-4 detail-liste panel p-3">
+  <dt class="col-sm-3">Art</dt>
+  <dd class="col-sm-9">{{ beet.typ_name }}</dd>
+  <dt class="col-sm-3">Größe</dt>
+  <dd class="col-sm-9">{{ beet.groesse or "–" }}</dd>
+  <dt class="col-sm-3">Standort</dt>
+  <dd class="col-sm-9">{{ beet.standort or "–" }}</dd>
+  <dt class="col-sm-3">Notizen</dt>
+  <dd class="col-sm-9">{{ beet.notizen or "–" }}</dd>
+</dl>
+
+<div class="d-flex justify-content-between align-items-end gap-2 mb-3 flex-wrap">
+  <div>
+    <p class="lead-text mb-1">Aktuelle Saison</p>
+    <h2 class="h4 mb-0">Saison {{ saison }}</h2>
+  </div>
+  <form method="get" action="{{ url_for('beet_detail', id_=beet.id) }}" class="d-flex gap-2 align-items-center">
+    <label class="form-label mb-0" for="saison">Jahr</label>
+    <input class="form-control" style="width: 7rem;" type="number" id="saison" name="saison" min="1990" max="2100" value="{{ saison }}">
+    <button class="btn btn-outline-secondary" type="submit">Anzeigen</button>
+  </form>
+</div>
+
+{% if aktuelle_pflanzungen %}
+<div class="pflanzung-liste mb-4">
+  {% for p in aktuelle_pflanzungen %}
+    {{ pflanzung_zeile(p, true) }}
+  {% endfor %}
+</div>
+{% else %}
+<div class="panel leerzustand mb-4">
+  <p class="text-muted mb-0">In dieser Saison ist noch nichts eingetragen.</p>
+</div>
+{% endif %}
+
+<div class="panel p-3 p-md-4 mb-4">
+  <h2 class="h5">Saatgut eintragen</h2>
+  <p class="lead-text small">Mehrere Sorten gleichzeitig wählen. Der Bestand wird dabei nicht verringert.</p>
+  {% if saatgut %}
+  <form method="post" action="{{ url_for('pflanzungen_anlegen', id_=beet.id) }}" id="pflanzung-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="saison" value="{{ saison }}">
+    <div class="suchzeile mb-2">
+      <input type="search" id="saatgut-suche" class="form-control" placeholder="Saatgut filtern" autocomplete="off">
+    </div>
+    <div class="saatgut-wahl mb-3" id="saatgut-wahl">
+      {% for e in saatgut %}
+      <label class="saatgut-wahl-zeile" data-suche="{{ (e.name ~ ' ' ~ (e.sorte or '') ~ ' ' ~ (e.herkunft or ''))|lower }}">
+        <input class="form-check-input" type="checkbox" name="saatgut_ids" value="{{ e.id }}">
+        <span>
+          <strong>{{ e.name }}</strong>
+          {% if e.sorte %}<span class="text-muted"> · {{ e.sorte }}</span>{% endif %}
+        </span>
+      </label>
+      {% endfor %}
+    </div>
+    <div class="row g-2">
+      <div class="col-sm-4">
+        <label class="form-label" for="status">Status</label>
+        <select class="form-select" id="status" name="status">
+          {% for kennung, name in bepflanzung_status %}
+          <option value="{{ kennung }}" {% if kennung == 'geplant' %}selected{% endif %}>{{ name }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-sm-4">
+        <label class="form-label" for="datum">Datum</label>
+        <input class="form-control" type="date" id="datum" name="datum">
+      </div>
+      <div class="col-sm-4">
+        <label class="form-label" for="notizen">Notiz</label>
+        <input class="form-control" type="text" id="notizen" name="notizen" maxlength="1000">
+      </div>
+    </div>
+    <button class="btn btn-success mt-3" type="submit">Auswahl eintragen</button>
+  </form>
+  {% else %}
+  <p class="text-muted mb-2">Noch kein Saatgut im Bestand. Lege zuerst Tütchen an.</p>
+  <a class="btn btn-outline-success" href="{{ url_for('saatgut_neu') }}">Saatgut erfassen</a>
+  {% endif %}
+</div>
+
+{% if historie %}
+<div class="d-flex justify-content-between align-items-end gap-2 mb-3 flex-wrap">
+  <div>
+    <p class="lead-text mb-1">Frühere und andere Jahre</p>
+    <h2 class="h4 mb-0">Historie</h2>
+  </div>
+  {% if historie_quelle %}
+  <form method="post" action="{{ url_for('saison_uebernehmen', id_=beet.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="quelle" value="{{ historie_quelle }}">
+    <input type="hidden" name="ziel" value="{{ saison }}">
+    <button class="btn btn-outline-success" type="submit">Saison {{ historie_quelle }} als geplant übernehmen</button>
+  </form>
+  {% endif %}
+</div>
+{% for jahr, pflanzungen in historie %}
+<section class="mb-3">
+  <h3 class="h6">Saison {{ jahr }}</h3>
+  <div class="pflanzung-liste">
+    {% for p in pflanzungen %}
+      {{ pflanzung_zeile(p, true) }}
+    {% endfor %}
+  </div>
+</section>
+{% endfor %}
+{% endif %}
+
+<form method="post" action="{{ url_for('beet_loeschen', id_=beet.id) }}" class="mt-4" data-confirm="{{ beet.name }} wirklich löschen? Das Saatgut bleibt erhalten.">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <button class="btn btn-outline-danger" type="submit">Beet löschen</button>
+</form>
+
+<script>
+(function () {
+  var suche = document.getElementById("saatgut-suche");
+  var liste = document.getElementById("saatgut-wahl");
+  if (!suche || !liste) return;
+  suche.addEventListener("input", function () {
+    var wert = suche.value.trim().toLowerCase();
+    liste.querySelectorAll(".saatgut-wahl-zeile").forEach(function (zeile) {
+      var text = zeile.getAttribute("data-suche") || "";
+      zeile.hidden = wert && text.indexOf(wert) === -1;
+    });
+  });
+})();
+</script>
+{% endblock %}

@@ -15,7 +15,9 @@ flask --app app run -h 127.0.0.1 -p 8765
 
 Danach im Browser `http://127.0.0.1:8765` öffnen. Beim ersten Start legst du den ersten System-Administrator und den ersten Mandanten (Garten oder Haushalt) an. Es gibt keine offene Selbstregistrierung. Weitere Mandanten und Konten legt der System-Administrator an oder verschickt Einladungslinks. Ein Mandant kann mehrere Benutzer haben, damit sich mehrere Personen einen Garten teilen. Wer mehreren Mandanten angehört, wechselt den aktiven Garten in der Navigation.
 
-Globale Dateien liegen in `data/`: `mandanten.json`, `benutzer.json`, `einladungen.json`, `tokens.json`. Bestand, Entwürfe, KI-Einstellungen, Sicherungen und Fotos liegen getrennt unter `data/mandanten/<mandant_id>/`. Fotos sind nur nach Anmeldung und nur im eigenen Mandanten über `/fotos/...` erreichbar. Über „Sicherung“ lädt ein Mandanten-Administrator ein ZIP mit Bestand und Fotos herunter und spielt es später wieder ein.
+Unter „Beete“ verwaltest du normale Beete, Hochbeete, Gewächshäuser und Kübel. In einem Beet trägst du Saatgut aus dem eigenen Bestand ein, auch mehrere Sorten gleichzeitig. Jede Bepflanzung hat einen Status: geplant, ausgesät, ausgepflanzt oder abgeerntet. Die Einträge gehören zu einer Saison; frühere Jahre bleiben automatisch als Historie sichtbar. Das Anlegen einer Bepflanzung verringert den Saatgutbestand nicht.
+
+Globale Dateien liegen in `data/`: `mandanten.json`, `benutzer.json`, `einladungen.json`, `tokens.json`. Bestand, Beete, Entwürfe, KI-Einstellungen, Sicherungen und Fotos liegen getrennt unter `data/mandanten/<mandant_id>/`. Fotos sind nur nach Anmeldung und nur im eigenen Mandanten über `/fotos/...` erreichbar. Über „Sicherung“ lädt ein Mandanten-Administrator ein ZIP mit Bestand, Beeten und Fotos herunter und spielt es später wieder ein. Ältere Sicherungen ohne `beete.json` bleiben einspielbar und lassen vorhandene Beete unverändert.
 
 Beim ersten Start nach dem Update übernimmt die App vorhandene Einzelbestände automatisch in den Mandanten „Mein Garten“.
 
@@ -39,6 +41,11 @@ Unter API-Token einen Token erzeugen. Der Token gilt nur für den gewählten Man
 - `POST /api/v1/saatgut` legt einen Eintrag an
 - `GET`, `PATCH` und `DELETE /api/v1/saatgut/<id>`
 - `POST /api/v1/saatgut/<id>/verbrauch`
+- `GET /api/v1/beete` listet die Beete, optional mit `?suche=`
+- `POST /api/v1/beete` legt ein Beet an
+- `GET`, `PATCH` und `DELETE /api/v1/beete/<id>`
+- `POST /api/v1/beete/<id>/bepflanzungen` trägt eine oder mehrere Saaten ein
+- `PATCH` und `DELETE /api/v1/beete/<id>/bepflanzungen/<pflanzung_id>`
 - `GET /api/v1/ki` zeigt Anbieter und Modell, ohne Schlüssel
 
 ## Schutz
