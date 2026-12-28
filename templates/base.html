@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-  <nav class="navbar navbar-expand-lg navbar-dark mb-4">
+  <nav class="navbar navbar-expand-xl navbar-dark mb-4">
     <div class="container">
       <a class="navbar-brand" href="{{ url_for('bestand') }}"><span class="marke">S</span> Saatverwaltung</a>
       {% if aktueller_benutzer %}
@@ -21,15 +21,33 @@
       </button>
       {% endif %}
       <div class="collapse navbar-collapse" id="hauptnavi">
-        <div class="navbar-nav ms-auto align-items-lg-center gap-lg-1">
+        <div class="navbar-nav ms-auto align-items-xl-center gap-xl-1">
           {% if aktueller_benutzer %}
+          {% if verfuegbare_mandanten and verfuegbare_mandanten|length > 1 %}
+          <form method="post" action="{{ url_for('mandant_wechseln') }}" class="mandant-wechsel">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label class="visually-hidden" for="mandant_id">Mandant</label>
+            <select class="form-select form-select-sm" id="mandant_id" name="mandant_id" onchange="this.form.submit()">
+              {% for m in verfuegbare_mandanten %}
+              <option value="{{ m.id }}" {% if aktueller_mandant and m.id == aktueller_mandant.id %}selected{% endif %}>{{ m.name }}</option>
+              {% endfor %}
+            </select>
+          </form>
+          {% elif aktueller_mandant %}
+          <span class="nav-link mandant-name">{{ aktueller_mandant.name }}</span>
+          {% endif %}
           <a class="nav-link {% if aktuelle_seite in ['bestand', 'saatgut_detail'] %}aktiv{% endif %}" href="{{ url_for('bestand') }}">Bestand</a>
           <a class="nav-link {% if aktuelle_seite in ['saatgut_neu', 'saatgut_batch'] %}aktiv{% endif %}" href="{{ url_for('saatgut_neu') }}">Neu</a>
+          {% if ist_admin %}
           <a class="nav-link" href="{{ url_for('exportieren') }}">Sicherung</a>
+          {% endif %}
           <a class="nav-link {% if aktuelle_seite == 'token_verwalten' %}aktiv{% endif %}" href="{{ url_for('token_verwalten') }}">API-Token</a>
           {% if ist_admin %}
           <a class="nav-link {% if aktuelle_seite == 'benutzer_verwalten' %}aktiv{% endif %}" href="{{ url_for('benutzer_verwalten') }}">Benutzer</a>
           <a class="nav-link {% if aktuelle_seite == 'einstellungen' %}aktiv{% endif %}" href="{{ url_for('einstellungen') }}">Einstellungen</a>
+          {% endif %}
+          {% if ist_system_admin %}
+          <a class="nav-link {% if aktuelle_seite == 'mandanten_verwalten' %}aktiv{% endif %}" href="{{ url_for('mandanten_verwalten') }}">Mandanten</a>
           {% endif %}
           <a class="nav-link {% if aktuelle_seite == 'konto_seite' %}aktiv{% endif %}" href="{{ url_for('konto_seite') }}">{{ aktueller_benutzer.benutzername }}</a>
           <form method="post" action="{{ url_for('abmelden') }}" class="d-inline">

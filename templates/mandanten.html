@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}Mandanten – Saatverwaltung{% endblock %}
+{% block content %}
+<div class="mb-4 kopfzeile">
+  <p class="lead-text mb-1">Mandantenfähigkeit</p>
+  <h1 class="seitentitel">Mandanten</h1>
+  <p class="lead-text mt-2 mb-0">Jeder Mandant ist ein Garten oder Haushalt mit eigenem Saatgutbestand. Nur System-Administratoren legen Mandanten an.</p>
+</div>
+
+<div class="panel table-responsive mb-4 verwaltung-tabelle">
+  <table class="table align-middle">
+    <thead>
+      <tr><th>Name</th><th>Kennung</th><th>Status</th><th>Umbenennen</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for m in mandanten %}
+      <tr>
+        <td><strong>{{ m.name }}</strong></td>
+        <td><code>{{ m.id }}</code></td>
+        <td>
+          {% if m.aktiv %}
+            <span class="badge badge-status gueltig">aktiv</span>
+          {% else %}
+            <span class="badge badge-status leer">deaktiviert</span>
+          {% endif %}
+        </td>
+        <td>
+          <form method="post" action="{{ url_for('mandant_name', mandant_id=m.id) }}" class="d-flex gap-1">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input class="form-control form-control-sm" name="name" value="{{ m.name }}" required>
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Speichern</button>
+          </form>
+        </td>
+        <td>
+          <form method="post" action="{{ url_for('mandant_aktiv', mandant_id=m.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="aktiv" value="{{ '0' if m.aktiv else '1' }}">
+            <button class="btn btn-sm {{ 'btn-outline-danger' if m.aktiv else 'btn-outline-success' }}" type="submit">
+              {{ "Deaktivieren" if m.aktiv else "Aktivieren" }}
+            </button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="verwaltung-karten mb-4">
+  {% for m in mandanten %}
+  <article class="panel p-3">
+    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+      <strong>{{ m.name }}</strong>
+      {% if m.aktiv %}
+        <span class="badge badge-status gueltig">aktiv</span>
+      {% else %}
+        <span class="badge badge-status leer">deaktiviert</span>
+      {% endif %}
+    </div>
+    <p class="small text-muted mb-2"><code>{{ m.id }}</code></p>
+    <form method="post" action="{{ url_for('mandant_name', mandant_id=m.id) }}" class="d-flex gap-1 mb-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input class="form-control form-control-sm" name="name" value="{{ m.name }}" required>
+      <button class="btn btn-sm btn-outline-secondary" type="submit">Speichern</button>
+    </form>
+    <form method="post" action="{{ url_for('mandant_aktiv', mandant_id=m.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="aktiv" value="{{ '0' if m.aktiv else '1' }}">
+      <button class="btn btn-sm {{ 'btn-outline-danger' if m.aktiv else 'btn-outline-success' }}" type="submit">
+        {{ "Deaktivieren" if m.aktiv else "Aktivieren" }}
+      </button>
+    </form>
+  </article>
+  {% endfor %}
+</div>
+
+<div class="formular-panel">
+  <h2 class="h5 mb-3">Mandant anlegen</h2>
+  <form method="post" class="row g-2 align-items-end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-md-8">
+      <label class="form-label" for="name">Name</label>
+      <input class="form-control" id="name" name="name" required placeholder="z. B. Gemeinschaftsgarten">
+    </div>
+    <div class="col-md-4">
+      <button class="btn btn-success" type="submit">Anlegen</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Einladung – Saatverwaltung{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="auth-panel">
+    <p class="lead-text mb-1">Einladung</p>
+    <h1 class="seitentitel mb-3">Mandant beitreten</h1>
+    {% if fehler %}
+      <div class="alert alert-danger">{{ fehler }}</div>
+      <a class="btn btn-outline-secondary" href="{{ url_for('anmelden') }}">Zur Anmeldung</a>
+    {% else %}
+      <p class="lead-text">
+        Du wurdest zu {% if mandant %}„{{ mandant.name }}“{% else %}einem Mandanten{% endif %}
+        als {{ "Administrator" if einladung.rolle == "admin" else "Benutzer" }} eingeladen.
+      </p>
+      {% if aktueller_benutzer %}
+        <form method="post">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="aktion" value="annehmen">
+          <button class="btn btn-success" type="submit">Einladung annehmen</button>
+        </form>
+      {% else %}
+        <form method="post" class="mb-4">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="aktion" value="registrieren">
+          <div class="mb-3">
+            <label for="benutzername" class="form-label">Benutzername</label>
+            <input type="text" id="benutzername" name="benutzername" class="form-control" required autofocus>
+          </div>
+          <div class="mb-3">
+            <label for="passwort" class="form-label">Passwort</label>
+            <input type="password" id="passwort" name="passwort" class="form-control" required minlength="8">
+            <div class="form-text">Mindestens 8 Zeichen.</div>
+          </div>
+          <button class="btn btn-success" type="submit">Konto anlegen und beitreten</button>
+        </form>
+        <p class="lead-text mb-0">Schon ein Konto? <a href="{{ url_for('anmelden', next=request.path) }}">Anmelden und Einladung annehmen</a>.</p>
+      {% endif %}
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

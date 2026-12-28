@@ -83,6 +83,51 @@ a:hover { color: var(--gruen-tief); }
   box-shadow: none;
 }
 
+.navbar .navbar-nav {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.mandant-wechsel {
+  min-width: 12.5rem;
+  max-width: 16rem;
+}
+
+.mandant-wechsel .form-select {
+  min-width: 12.5rem;
+}
+
+.mandant-wechsel .form-select {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fffdf8;
+  border-color: rgba(255, 253, 248, 0.28);
+  font-weight: 700;
+}
+
+.mandant-name {
+  opacity: 0.9;
+  pointer-events: none;
+}
+
+.rolle-wahl {
+  min-width: 9.5rem;
+}
+
+.verwaltung-karten {
+  display: none;
+}
+
+@media (max-width: 1199.98px) {
+  .verwaltung-tabelle {
+    display: none;
+  }
+
+  .verwaltung-karten {
+    display: grid;
+    gap: 0.85rem;
+  }
+}
+
 .navbar .btn-link:hover {
   color: #fff;
   background: rgba(255, 255, 255, 0.1);

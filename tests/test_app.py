@@ -18,14 +18,17 @@ def client(tmp_path, monkeypatch):
     data_dir.mkdir()
     fotos.mkdir()
     monkeypatch.setattr(saat, "DATA_DIR", str(data_dir))
-    monkeypatch.setattr(saat, "DATA_FILE", str(data_dir / "saatgut.json"))
-    monkeypatch.setattr(saat, "LOCK_FILE", str(data_dir / "saatgut.lock"))
-    monkeypatch.setattr(saat, "DRAFT_FILE", str(data_dir / "entwuerfe.json"))
     monkeypatch.setattr(saat, "SECRET_FILE", str(data_dir / ".secret"))
-    monkeypatch.setattr(saat, "BACKUP_DIR", str(data_dir / "sicherungen"))
-    monkeypatch.setattr(saat, "FOTOS_DIR", str(fotos))
+    monkeypatch.setattr(saat, "LEGACY_DATA_FILE", str(data_dir / "saatgut.json"))
+    monkeypatch.setattr(saat, "LEGACY_DRAFT_FILE", str(data_dir / "entwuerfe.json"))
+    monkeypatch.setattr(saat, "LEGACY_SETTINGS_FILE", str(data_dir / "einstellungen.json"))
+    monkeypatch.setattr(saat, "LEGACY_BACKUP_DIR", str(data_dir / "sicherungen"))
+    monkeypatch.setattr(saat, "LEGACY_FOTOS_DIR", str(fotos))
+    monkeypatch.setattr(saat, "KONTO_LOCK_FILE", str(data_dir / "konto.lock"))
+    monkeypatch.setattr(saat, "MIGRATION_LOCK_FILE", str(data_dir / "migration.lock"))
     saat.app.config["TESTING"] = True
-    saat.konto.benutzer_anlegen("admin", "geheim123", "admin")
+    saat.konto.mandant_anlegen("Mein Garten", "standard")
+    saat.konto.benutzer_anlegen("admin", "geheim123", "admin", system_admin=True, mandant_id="standard")
     with saat.app.test_client() as client:
         client.get("/anmelden")
         with client.session_transaction() as sess:
@@ -240,7 +243,7 @@ def test_einstellungen_zeigen_schluessel_nicht(client):
     seite = client.get("/einstellungen").get_data(as_text=True)
     assert "sk-test-geheim" not in seite
     assert "Schlüssel ist hinterlegt." in seite
-    gespeichert = open(saat.konto._pfad("einstellungen.json"), encoding="utf-8").read()
+    gespeichert = open(saat.konto.einstellungen_pfad("standard"), encoding="utf-8").read()
     assert "sk-test-geheim" not in gespeichert
     assert saat.konto.schluessel_lesen("openai") == "sk-test-geheim"
     oeffentlich = client.get("/api/v1/ki")

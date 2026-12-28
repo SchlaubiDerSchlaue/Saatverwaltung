@@ -5,9 +5,13 @@
   <div class="auth-panel">
     <p class="lead-text mb-1">Erster Start</p>
     <h1 class="seitentitel mb-3">Administrator anlegen</h1>
-    <p class="lead-text">Danach können weitere Benutzer, API-Token und KI-Zugänge dazukommen.</p>
+    <p class="lead-text">Dabei entsteht der erste Mandant. Weitere Mandanten und Benutzer legt danach nur der System-Administrator an oder lädt per Einladungslink ein.</p>
     <form method="post">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="mb-3">
+        <label for="mandant_name" class="form-label">Name des Gartens</label>
+        <input type="text" id="mandant_name" name="mandant_name" class="form-control" value="Mein Garten" required>
+      </div>
       <div class="mb-3">
         <label for="benutzername" class="form-label">Benutzername</label>
         <input type="text" id="benutzername" name="benutzername" class="form-control" required autofocus>

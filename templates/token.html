@@ -4,7 +4,7 @@
 <div class="mb-4 kopfzeile">
   <p class="lead-text mb-1">Schnittstelle</p>
   <h1 class="seitentitel">API-Token</h1>
-  <p class="lead-text mt-2 mb-0">Ein Token gilt für die API unter <code>/api/v1</code>. Im Header <code>Authorization: Bearer …</code> mitschicken. Der Token wird nur einmal angezeigt.</p>
+  <p class="lead-text mt-2 mb-0">Ein Token gilt für die API unter <code>/api/v1</code> und nur für den gewählten Mandanten. Im Header <code>Authorization: Bearer …</code> mitschicken. Der Token wird nur einmal angezeigt.</p>
 </div>
 
 {% if neuer_token %}
@@ -17,22 +17,30 @@
 <form method="post" class="formular-panel d-flex flex-wrap gap-2 mb-4">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <input class="form-control" style="max-width: 280px;" name="name" placeholder="Name, z. B. Garten-Tablet" required>
+  {% if mandanten and mandanten|length > 1 %}
+  <select class="form-select" style="max-width: 220px;" name="mandant_id">
+    {% for m in mandanten %}
+    <option value="{{ m.id }}" {% if m.id == mandant_id %}selected{% endif %}>{{ m.name }}</option>
+    {% endfor %}
+  </select>
+  {% endif %}
   <button class="btn btn-success" type="submit">Token erzeugen</button>
 </form>
 
 <div class="panel table-responsive">
   <table class="table align-middle">
     <thead>
-      <tr><th>Name</th><th>Benutzer</th><th>Anfang</th><th>Erstellt</th><th>Zuletzt</th><th>Status</th><th></th></tr>
+      <tr><th>Name</th><th>Benutzer</th><th>Mandant</th><th>Anfang</th><th>Erstellt</th><th>Zuletzt</th><th>Status</th><th></th></tr>
     </thead>
     <tbody>
       {% for t in tokens %}
       <tr>
         <td>{{ t.name }}</td>
         <td>{{ namen.get(t.benutzer_id, "–") }}</td>
+        <td>{{ mandanten_namen.get(t.mandant_id, "–") }}</td>
         <td><code>{{ t.anfang }}…</code></td>
-        <td>{{ t.erstellt_am }}</td>
-        <td>{{ t.zuletzt_am or "–" }}</td>
+        <td>{{ t.erstellt_am | zeit }}</td>
+        <td>{{ t.zuletzt_am | zeit }}</td>
         <td>
           {% if t.widerrufen %}
             <span class="badge badge-status leer">widerrufen</span>
@@ -50,7 +58,7 @@
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="7" class="text-muted">Noch kein Token erzeugt.</td></tr>
+      <tr><td colspan="8" class="text-muted">Noch kein Token erzeugt.</td></tr>
       {% endfor %}
     </tbody>
   </table>
