@@ -49,6 +49,47 @@ Unter API-Token einen Token erzeugen. Der Token gilt nur für den gewählten Man
 - `GET`, `POST` und `DELETE /api/v1/beete/<id>/foto`
 - `GET /api/v1/ki` zeigt Anbieter und Modell, ohne Schlüssel
 
+## MCP
+
+Dieselben API-Token gelten für MCP unter `/mcp` (Streamable HTTP, JSON-RPC per POST). Die Verbindung bleibt in der Flask-App, ohne Extra-Prozess. Antworten sind zustandslos als JSON, passend zu Gunicorn. Ohne gültigen Token antwortet der Endpunkt mit `401` und `WWW-Authenticate`.
+
+Werkzeuge: Saatgut auflisten, holen, anlegen, aktualisieren und Verbrauch buchen; Beete mit Bepflanzungen je Saison listen, ein Beet holen, Bepflanzung anlegen und den Status setzen. Löschen ist über MCP nicht möglich.
+
+Cursor und andere Clients mit URL und Header:
+
+```json
+{
+  "mcpServers": {
+    "saatverwaltung": {
+      "url": "https://saat.truthfinancial.de/mcp",
+      "headers": {
+        "Authorization": "Bearer saat_DEIN_TOKEN"
+      }
+    }
+  }
+}
+```
+
+Claude Desktop über `npx mcp-remote`:
+
+```json
+{
+  "mcpServers": {
+    "saatverwaltung": {
+      "command": "npx",
+      "args": [
+        "mcp-remote",
+        "https://saat.truthfinancial.de/mcp",
+        "--header",
+        "Authorization: Bearer saat_DEIN_TOKEN"
+      ]
+    }
+  }
+}
+```
+
+Lokal die URL `http://127.0.0.1:8765/mcp` verwenden. Unter Windows den Header in `args` ohne Leerzeichen um den Doppelpunkt schreiben: `Authorization:Bearer saat_DEIN_TOKEN`.
+
 ## Schutz
 
 Nach dem ersten Administrator ist die Oberfläche nur nach Anmeldung erreichbar. Passwörter, API-Token und Einladungslinks werden nur als Hash gespeichert. KI-Schlüssel liegen verschlüsselt je Mandant unter `data/mandanten/`. `SECRET_KEY` kann gesetzt werden, sonst erzeugt die App einen lokalen Schlüssel unter `data/`. Derselbe Schlüssel entschlüsselt die gespeicherten KI-Zugänge.
