@@ -76,6 +76,7 @@ def load_beete(mandant_id: str | None = None) -> dict:
         beet.setdefault("groesse", "")
         beet.setdefault("standort", "")
         beet.setdefault("notizen", "")
+        beet.setdefault("foto", None)
         beet.setdefault("bepflanzungen", [])
         if not isinstance(beet["bepflanzungen"], list):
             beet["bepflanzungen"] = []
@@ -220,6 +221,28 @@ def beet_anreichern(beet: dict, saatgut_nach_id: dict | None = None) -> dict:
 
 def pflanzungen_nach_saison(pflanzungen: list, saison: int) -> list:
     return [p for p in pflanzungen if int(p.get("saison") or 0) == saison]
+
+
+def saison_jahre(pflanzungen: list, aktuelle: int, ausgewaehlt: int) -> list[int]:
+    jahre = {aktuelle, ausgewaehlt}
+    for pflanzung in pflanzungen:
+        try:
+            jahre.add(int(pflanzung.get("saison") or 0))
+        except (TypeError, ValueError):
+            continue
+    return sorted((jahr for jahr in jahre if jahr), reverse=True)
+
+
+def vorherige_saison_mit_pflanzung(pflanzungen: list, saison: int) -> int | None:
+    jahre = []
+    for pflanzung in pflanzungen:
+        try:
+            jahr = int(pflanzung.get("saison") or 0)
+        except (TypeError, ValueError):
+            continue
+        if jahr and jahr < saison:
+            jahre.append(jahr)
+    return max(jahre) if jahre else None
 
 
 def historie_gruppen(pflanzungen: list, aktuelle: int) -> list[tuple[int, list]]:

@@ -442,12 +442,64 @@ a:hover { color: var(--gruen-tief); }
   padding: 0.35rem;
 }
 
-.beet-icon-detail {
+.beet-icon-detail,
+.beet-foto-klein {
   width: 3rem;
   height: 3rem;
   border-radius: 0.85rem;
   background: var(--gruen-hell);
   padding: 0.4rem;
+}
+
+.beet-foto-klein {
+  padding: 0;
+  object-fit: cover;
+}
+
+.saison-wechsler-kopf {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.saison-aktuell {
+  text-align: center;
+  flex: 1 1 auto;
+}
+
+.saison-tabs {
+  display: flex;
+  gap: 0.45rem;
+  overflow-x: auto;
+  padding: 0.85rem 0 0.15rem;
+  -webkit-overflow-scrolling: touch;
+}
+
+.saison-tab {
+  flex: none;
+  border: 1px solid var(--linie);
+  border-radius: 999px;
+  padding: 0.4rem 0.8rem;
+  background: #fff;
+  color: var(--gruen-tief);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.saison-tab.heute {
+  border-color: #b7cbbd;
+}
+
+.saison-tab.aktiv {
+  background: var(--gruen);
+  border-color: var(--gruen);
+  color: #fff;
+}
+
+.saison-bereich.ist-historie .pflanzung-karte,
+.saison-bereich.ist-historie .saison-wechsler {
+  border-color: #e4d09a;
 }
 
 .beet-icon-wahl {
