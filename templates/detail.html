@@ -86,4 +86,29 @@
   <p class="text-muted mb-0">Noch kein Verbrauch gebucht.</p>
 </div>
 {% endif %}
+
+<h2 class="h5 mt-4">Beete</h2>
+{% if beet_verwendung %}
+<div class="panel table-responsive">
+  <table class="table table-sm align-middle">
+    <thead><tr><th>Beet</th><th>Art</th><th>Saison</th><th>Status</th></tr></thead>
+    <tbody>
+      {% for beet in beet_verwendung %}
+        {% for p in beet.pflanzungen %}
+        <tr>
+          <td><a href="{{ url_for('beet_detail', id_=beet.id, saison=p.saison) }}">{{ beet.name }}</a></td>
+          <td>{{ beet.typ_name }}</td>
+          <td>{{ p.saison }}</td>
+          <td><span class="badge badge-status {{ p.status }}">{{ p.status_name }}</span></td>
+        </tr>
+        {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="panel leerzustand">
+  <p class="text-muted mb-0">Dieses Saatgut ist noch in keinem Beet eingetragen.</p>
+</div>
+{% endif %}
 {% endblock %}

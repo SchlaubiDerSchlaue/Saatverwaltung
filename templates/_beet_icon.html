@@ -1,0 +1,31 @@
+{% macro beet_icon(typ, klasse="") %}
+<span class="beet-icon {{ klasse }}" aria-hidden="true">
+  {% if typ == "hochbeet" %}
+  <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="8" y="18" width="32" height="20" rx="2.5" stroke="currentColor" stroke-width="2.2"/>
+    <path d="M8 24h32M8 31h32" stroke="currentColor" stroke-width="2"/>
+    <path d="M16 18c0-5 3.2-9 8-9s8 4 8 9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M24 9v9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+  </svg>
+  {% elif typ == "gewaechshaus" %}
+  <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M8 22 24 8l16 14v18H8V22Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M24 8v32M8 28h32" stroke="currentColor" stroke-width="2"/>
+    <path d="M18 40V30h12v10" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+  </svg>
+  {% elif typ == "kuebel" %}
+  <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <path d="M14 18h20l-2.4 20.2A3 3 0 0 1 28.6 41H19.4a3 3 0 0 1-3-2.8L14 18Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/>
+    <path d="M12 18h24" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M24 18c0-6 3-10 8-11" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M24 18c-1-5-4.5-8-9-8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+  </svg>
+  {% else %}
+  <svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect x="7" y="16" width="34" height="22" rx="3" stroke="currentColor" stroke-width="2.2"/>
+    <path d="M11 32c3-6 6-6 9 0 3-7 7-7 10 0 2.4-4.5 5-5 8-1" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+    <path d="M16 16c.4-4 2.4-7 5-8M27 16c.3-3.5 2-6.2 4.6-7.4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+  </svg>
+  {% endif %}
+</span>
+{% endmacro %}

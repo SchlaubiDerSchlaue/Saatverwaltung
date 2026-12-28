@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% from "_beet_icon.html" import beet_icon %}
+{% block title %}Beete – Saatverwaltung{% endblock %}
+
+{% block content %}
+<div class="d-flex justify-content-between align-items-end mb-3 kopfzeile">
+  <div>
+    <p class="lead-text mb-1">Beete und Bepflanzung</p>
+    <h1 class="seitentitel">Beete</h1>
+  </div>
+  <a href="{{ url_for('beet_neu') }}" class="btn btn-success">Neues Beet</a>
+</div>
+
+<div class="kennzahlen kennzahlen-beete">
+  <div class="kennzahl"><span>Beete</span><strong>{{ anzahl }}</strong></div>
+  <div class="kennzahl"><span>Saison {{ aktuelle_saison }}</span><strong>{{ anzahl_bepflanzt }}</strong></div>
+  <div class="kennzahl"><span>Noch leer</span><strong>{{ anzahl_leer }}</strong></div>
+</div>
+
+<div class="werkzeugleiste">
+  <form class="suchzeile" method="get" action="{{ url_for('beete_liste') }}">
+    <input type="hidden" name="typ" value="{{ filter_typ }}">
+    <input type="search" name="suche" class="form-control"
+           placeholder="Name, Standort oder Notiz" value="{{ suche }}">
+    <button class="btn btn-outline-secondary" type="submit">Suchen</button>
+    {% if suche %}
+      <a href="{{ url_for('beete_liste', typ=filter_typ) }}" class="btn btn-outline-secondary">Suche löschen</a>
+    {% endif %}
+  </form>
+  <div class="filter-gruppe" role="group">
+    <a href="{{ url_for('beete_liste', typ='alle', suche=suche) }}"
+       class="btn {% if filter_typ == 'alle' %}btn-success{% else %}btn-outline-secondary{% endif %}">Alle</a>
+    {% for kennung, name in beet_typen %}
+    <a href="{{ url_for('beete_liste', typ=kennung, suche=suche) }}"
+       class="btn {% if filter_typ == kennung %}btn-success{% else %}btn-outline-secondary{% endif %}">{{ name }}</a>
+    {% endfor %}
+  </div>
+</div>
+
+{% if beete %}
+<div class="panel bestand-tabelle table-responsive">
+  <table class="table table-hover align-middle">
+    <thead>
+      <tr>
+        <th>Beet</th>
+        <th>Art</th>
+        <th>Standort</th>
+        <th>Saison {{ aktuelle_saison }}</th>
+        <th>Aktionen</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for beet in beete %}
+      <tr>
+        <td>
+          <div class="saat-name">
+            {{ beet_icon(beet.typ, "beet-icon-liste") }}
+            <div>
+              <a href="{{ url_for('beet_detail', id_=beet.id) }}"><strong>{{ beet.name }}</strong></a>
+              {% if beet.groesse %}<div class="text-muted small">{{ beet.groesse }}</div>{% endif %}
+            </div>
+          </div>
+        </td>
+        <td>{{ beet.typ_name }}</td>
+        <td>{{ beet.standort or "–" }}</td>
+        <td>
+          {% if beet.aktuelle_pflanzungen %}
+            {% for p in beet.aktuelle_pflanzungen %}
+              <span class="badge badge-status {{ p.status }} me-1 mb-1">{{ p.anzeige_name }} · {{ p.status_name }}</span>
+            {% endfor %}
+          {% else %}
+            <span class="text-muted">Noch nichts geplant</span>
+          {% endif %}
+        </td>
+        <td>
+          <div class="aktionszeile">
+            <a href="{{ url_for('beet_detail', id_=beet.id) }}" class="btn btn-sm btn-outline-primary">Öffnen</a>
+            <a href="{{ url_for('beet_bearbeiten', id_=beet.id) }}" class="btn btn-sm btn-outline-secondary">Bearbeiten</a>
+            <form method="post" action="{{ url_for('beet_loeschen', id_=beet.id) }}" data-confirm="{{ beet.name }} wirklich löschen? Das Saatgut bleibt erhalten.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-danger" type="submit">Löschen</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="bestand-karten">
+  {% for beet in beete %}
+  <article class="saat-karte">
+    <div class="d-flex justify-content-between align-items-start gap-2">
+      <div class="saat-name">
+        {{ beet_icon(beet.typ, "beet-icon-liste") }}
+        <div>
+          <h2 class="h5 mb-0"><a href="{{ url_for('beet_detail', id_=beet.id) }}">{{ beet.name }}</a></h2>
+          <p class="text-muted small mb-0">{{ beet.typ_name }}{% if beet.standort %} · {{ beet.standort }}{% endif %}</p>
+        </div>
+      </div>
+    </div>
+    <div class="mt-2 mb-3">
+      {% if beet.aktuelle_pflanzungen %}
+        {% for p in beet.aktuelle_pflanzungen %}
+          <span class="badge badge-status {{ p.status }} me-1 mb-1">{{ p.anzeige_name }} · {{ p.status_name }}</span>
+        {% endfor %}
+      {% else %}
+        <span class="text-muted">Noch nichts geplant</span>
+      {% endif %}
+    </div>
+    <div class="d-flex flex-wrap gap-1">
+      <a href="{{ url_for('beet_detail', id_=beet.id) }}" class="btn btn-sm btn-outline-primary">Öffnen</a>
+      <a href="{{ url_for('beet_bearbeiten', id_=beet.id) }}" class="btn btn-sm btn-outline-secondary">Bearbeiten</a>
+      <form method="post" action="{{ url_for('beet_loeschen', id_=beet.id) }}" data-confirm="{{ beet.name }} wirklich löschen? Das Saatgut bleibt erhalten.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-outline-danger" type="submit">Löschen</button>
+      </form>
+    </div>
+  </article>
+  {% endfor %}
+</div>
+{% else %}
+  <div class="panel leerzustand">
+    {% if suche or filter_typ != 'alle' %}
+      <h2 class="h4">Keine Treffer</h2>
+      <p class="lead-text mx-auto">Für diese Suche oder Filterung gibt es kein Beet.</p>
+      <a class="btn btn-outline-secondary" href="{{ url_for('beete_liste') }}">Filter zurücksetzen</a>
+    {% else %}
+      <h2 class="h4">Noch keine Beete</h2>
+      <p class="lead-text mx-auto">Lege das erste Beet, Hochbeet, Gewächshaus oder den ersten Kübel an.</p>
+      <a class="btn btn-success" href="{{ url_for('beet_neu') }}">Jetzt hinzufügen</a>
+    {% endif %}
+  </div>
+{% endif %}
+{% endblock %}

@@ -37,6 +37,7 @@
           <span class="nav-link mandant-name">{{ aktueller_mandant.name }}</span>
           {% endif %}
           <a class="nav-link {% if aktuelle_seite in ['bestand', 'saatgut_detail'] %}aktiv{% endif %}" href="{{ url_for('bestand') }}">Bestand</a>
+          <a class="nav-link {% if aktuelle_seite in ['beete_liste', 'beet_detail', 'beet_neu', 'beet_bearbeiten'] %}aktiv{% endif %}" href="{{ url_for('beete_liste') }}">Beete</a>
           <a class="nav-link {% if aktuelle_seite in ['saatgut_neu', 'saatgut_batch'] %}aktiv{% endif %}" href="{{ url_for('saatgut_neu') }}">Neu</a>
           {% if ist_admin %}
           <a class="nav-link" href="{{ url_for('exportieren') }}">Sicherung</a>
@@ -76,7 +77,7 @@
   </div>
 
   <footer class="container fusszeile">
-    Saatgutbestand, Verbrauch und Fotos an einem Ort.
+    Saatgutbestand, Beete, Verbrauch und Fotos an einem Ort.
   </footer>
 
   <div id="foto-zoom" class="foto-zoom-lage d-none" hidden>

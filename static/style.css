@@ -66,7 +66,7 @@ a:hover { color: var(--gruen-tief); }
 .navbar .nav-link {
   color: rgba(255, 253, 248, 0.82) !important;
   border-radius: 999px;
-  padding: 0.35rem 0.7rem !important;
+  padding: 0.35rem 0.55rem !important;
 }
 
 .navbar .nav-link:hover,
@@ -415,6 +415,155 @@ a:hover { color: var(--gruen-tief); }
 .badge-status.niedrig { background: var(--gold-hell); color: var(--gold); }
 .badge-status.gueltig { background: var(--gruen-hell); color: var(--gruen-tief); }
 .badge-status.leer { background: #efe7d8; color: var(--muted); }
+.badge-status.geplant { background: #efe7d8; color: var(--muted); }
+.badge-status.ausgesaet { background: var(--gold-hell); color: var(--gold); }
+.badge-status.ausgepflanzt { background: var(--gruen-hell); color: var(--gruen-tief); }
+.badge-status.abgeerntet { background: #e7f0ea; color: var(--gruen-tief); }
+
+.beet-icon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--gruen);
+  flex: none;
+}
+
+.beet-icon svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.beet-icon-liste,
+.saat-platzhalter.beet-icon-liste {
+  width: 2.6rem;
+  height: 2.6rem;
+  border-radius: 0.7rem;
+  background: var(--gruen-hell);
+  padding: 0.35rem;
+}
+
+.beet-icon-detail {
+  width: 3rem;
+  height: 3rem;
+  border-radius: 0.85rem;
+  background: var(--gruen-hell);
+  padding: 0.4rem;
+}
+
+.beet-icon-wahl {
+  width: 2.4rem;
+  height: 2.4rem;
+}
+
+.typ-wahl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.typ-karte {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  margin: 0;
+  min-width: 0;
+  min-height: 5.4rem;
+  padding: 0.75rem 0.55rem;
+  border: 1px solid var(--linie);
+  border-radius: 0.95rem;
+  background: #fff;
+  cursor: pointer;
+  font-weight: 700;
+  text-align: center;
+}
+
+.typ-karte span {
+  line-height: 1.2;
+}
+
+.typ-karte input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.typ-karte:has(input:checked),
+.typ-karte:has(input:focus-visible) {
+  border-color: #8fb89f;
+  background: var(--gruen-hell);
+  box-shadow: 0 0 0 0.2rem rgba(31, 106, 69, 0.12);
+}
+
+.saatgut-wahl {
+  display: grid;
+  gap: 0.4rem;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.35rem;
+  border: 1px solid var(--linie);
+  border-radius: 0.9rem;
+  background: #fff;
+}
+
+.saatgut-wahl-zeile {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0;
+  min-height: 2.75rem;
+  padding: 0.55rem 0.65rem;
+  border-radius: 0.7rem;
+  cursor: pointer;
+}
+
+.saatgut-wahl-zeile:hover {
+  background: var(--gruen-hell);
+}
+
+.saatgut-wahl-zeile[hidden] {
+  display: none !important;
+}
+
+.pflanzung-liste {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.pflanzung-karte {
+  background: var(--karte);
+  border: 1px solid var(--linie);
+  border-radius: 1.1rem;
+  padding: 1rem;
+  box-shadow: var(--schatten);
+}
+
+.pflanzung-kopf {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.pflanzung-status {
+  max-width: 16rem;
+}
+
+.pflanzung-details summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--gruen-tief);
+}
+
+.pflanzung-karte .btn-sm {
+  min-height: 2.5rem;
+  padding: 0.4rem 0.85rem;
+}
+
+.kennzahlen-beete {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 
 .bestand-karten { display: none; }
 
@@ -550,7 +699,21 @@ hr {
   opacity: 1;
 }
 
-@media (max-width: 991.98px) {
+@media (min-width: 1200px) {
+  .navbar .navbar-nav {
+    flex-wrap: nowrap;
+  }
+  .navbar .nav-link,
+  .navbar .btn-link {
+    font-size: 0.92rem;
+    padding: 0.3rem 0.48rem !important;
+  }
+  .navbar-brand {
+    font-size: 1.2rem;
+  }
+}
+
+@media (max-width: 1199.98px) {
   .navbar-collapse {
     padding-top: 0.7rem;
   }
@@ -560,11 +723,20 @@ hr {
   }
 }
 
+@media (min-width: 768px) {
+  .typ-wahl {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 767.98px) {
   .bestand-tabelle { display: none; }
   .bestand-karten {
     display: grid;
     gap: 0.75rem;
+  }
+  .pflanzung-status {
+    max-width: none;
   }
   .kennzahlen { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .kennzahl { padding: 0.7rem 0.65rem; }
