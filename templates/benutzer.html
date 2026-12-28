@@ -4,26 +4,67 @@
 <div class="mb-4 kopfzeile">
   <p class="lead-text mb-1">Zugang</p>
   <h1 class="seitentitel">Benutzer</h1>
-  <p class="lead-text mt-2 mb-0">Alle angemeldeten Benutzer sehen denselben Saatgutbestand. Administratoren verwalten zusätzlich Benutzer und KI-Zugänge.</p>
+  <p class="lead-text mt-2 mb-0">
+    {% if ist_system_admin %}
+      Als System-Administrator legst du Konten an, weist Mandanten zu und erzeugst Einladungslinks.
+    {% else %}
+      Du verwaltest die Mitglieder von {% if aktueller_mandant %}„{{ aktueller_mandant.name }}“{% else %}diesem Mandanten{% endif %}. Neue Personen kommen über einen Einladungslink dazu.
+    {% endif %}
+  </p>
 </div>
 
-<div class="panel table-responsive mb-4">
+{% if neue_einladung %}
+<div class="alert alert-warning">
+  <strong>Neuer Einladungslink, bitte jetzt kopieren:</strong>
+  <div class="input-group mt-2">
+    <input class="form-control" id="neue-einladung" value="{{ neue_einladung }}" readonly>
+    <button class="btn btn-outline-secondary" type="button" data-kopieren="neue-einladung">Kopieren</button>
+  </div>
+</div>
+{% endif %}
+
+<div class="panel table-responsive mb-4 verwaltung-tabelle">
   <table class="table align-middle">
     <thead>
-      <tr><th>Name</th><th>Rolle</th><th>Status</th><th>Passwort neu setzen</th><th></th></tr>
+      <tr>
+        <th>Name</th>
+        <th>Rolle im Mandanten</th>
+        {% if ist_system_admin %}<th>System</th>{% endif %}
+        <th>Status</th>
+        {% if ist_system_admin %}<th>Passwort neu setzen</th>{% endif %}
+        <th></th>
+      </tr>
     </thead>
     <tbody>
       {% for b in benutzer %}
+      {% set mit = b.mitgliedschaften | selectattr("mandant_id", "equalto", mandant_id) | first | default(none) %}
       <tr>
         <td><strong>{{ b.benutzername }}</strong></td>
-        <td>{{ "Administrator" if b.rolle == "admin" else "Benutzer" }}</td>
         <td>
-          {% if b.aktiv %}
+          {% if mit %}
+          <form method="post" action="{{ url_for('benutzer_rolle', benutzer_id=b.id) }}" class="d-flex gap-1">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <select class="form-select form-select-sm rolle-wahl" name="rolle">
+              <option value="nutzer" {% if mit.rolle != "admin" %}selected{% endif %}>Benutzer</option>
+              <option value="admin" {% if mit.rolle == "admin" %}selected{% endif %}>Administrator</option>
+            </select>
+            <button class="btn btn-sm btn-outline-secondary" type="submit">Setzen</button>
+          </form>
+          {% else %}
+            –
+          {% endif %}
+        </td>
+        {% if ist_system_admin %}
+        <td>{{ "System-Admin" if b.system_admin else "–" }}</td>
+        {% endif %}
+        <td>
+          {% if b.aktiv and (not mit or mit.aktiv) %}
             <span class="badge badge-status gueltig">aktiv</span>
           {% else %}
             <span class="badge badge-status leer">deaktiviert</span>
           {% endif %}
         </td>
+        {% if ist_system_admin %}
         <td>
           <form method="post" action="{{ url_for('benutzer_passwort', benutzer_id=b.id) }}" class="d-flex gap-1">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -31,14 +72,33 @@
             <button class="btn btn-sm btn-outline-secondary" type="submit">Setzen</button>
           </form>
         </td>
+        {% endif %}
         <td>
-          <form method="post" action="{{ url_for('benutzer_aktiv', benutzer_id=b.id) }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="aktiv" value="{{ '0' if b.aktiv else '1' }}">
-            <button class="btn btn-sm {{ 'btn-outline-danger' if b.aktiv else 'btn-outline-success' }}" type="submit">
-              {{ "Deaktivieren" if b.aktiv else "Aktivieren" }}
-            </button>
-          </form>
+          <div class="d-flex flex-wrap gap-1">
+            {% if mit %}
+            <form method="post" action="{{ url_for('benutzer_aktiv', benutzer_id=b.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="aktiv" value="{{ '0' if mit.aktiv else '1' }}">
+              <button class="btn btn-sm {{ 'btn-outline-danger' if mit.aktiv else 'btn-outline-success' }}" type="submit">
+                {{ "Im Mandanten sperren" if mit.aktiv else "Im Mandanten freigeben" }}
+              </button>
+            </form>
+            <form method="post" action="{{ url_for('benutzer_entfernen', benutzer_id=b.id) }}" data-confirm="Mitgliedschaft wirklich entfernen?">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-sm btn-outline-danger" type="submit">Entfernen</button>
+            </form>
+            {% endif %}
+            {% if ist_system_admin %}
+            <form method="post" action="{{ url_for('benutzer_aktiv', benutzer_id=b.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <input type="hidden" name="ebene" value="konto">
+              <input type="hidden" name="aktiv" value="{{ '0' if b.aktiv else '1' }}">
+              <button class="btn btn-sm {{ 'btn-outline-danger' if b.aktiv else 'btn-outline-success' }}" type="submit">
+                {{ "Konto deaktivieren" if b.aktiv else "Konto aktivieren" }}
+              </button>
+            </form>
+            {% endif %}
+          </div>
         </td>
       </tr>
       {% endfor %}
@@ -46,10 +106,73 @@
   </table>
 </div>
 
-<div class="formular-panel">
+<div class="verwaltung-karten mb-4">
+  {% for b in benutzer %}
+  {% set mit = b.mitgliedschaften | selectattr("mandant_id", "equalto", mandant_id) | first | default(none) %}
+  <article class="panel p-3">
+    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+      <strong>{{ b.benutzername }}</strong>
+      {% if b.aktiv and (not mit or mit.aktiv) %}
+        <span class="badge badge-status gueltig">aktiv</span>
+      {% else %}
+        <span class="badge badge-status leer">deaktiviert</span>
+      {% endif %}
+    </div>
+    {% if ist_system_admin %}
+      <p class="small text-muted mb-2">{{ "System-Administrator" if b.system_admin else "Kein System-Administrator" }}</p>
+    {% endif %}
+    {% if mit %}
+    <form method="post" action="{{ url_for('benutzer_rolle', benutzer_id=b.id) }}" class="d-flex gap-1 mb-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <select class="form-select form-select-sm rolle-wahl" name="rolle">
+        <option value="nutzer" {% if mit.rolle != "admin" %}selected{% endif %}>Benutzer</option>
+        <option value="admin" {% if mit.rolle == "admin" %}selected{% endif %}>Administrator</option>
+      </select>
+      <button class="btn btn-sm btn-outline-secondary" type="submit">Setzen</button>
+    </form>
+    {% endif %}
+    {% if ist_system_admin %}
+    <form method="post" action="{{ url_for('benutzer_passwort', benutzer_id=b.id) }}" class="d-flex gap-1 mb-2">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="password" name="passwort" class="form-control form-control-sm" minlength="8" required placeholder="Neues Passwort">
+      <button class="btn btn-sm btn-outline-secondary" type="submit">Setzen</button>
+    </form>
+    {% endif %}
+    <div class="d-flex flex-wrap gap-1">
+      {% if mit %}
+      <form method="post" action="{{ url_for('benutzer_aktiv', benutzer_id=b.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="aktiv" value="{{ '0' if mit.aktiv else '1' }}">
+        <button class="btn btn-sm {{ 'btn-outline-danger' if mit.aktiv else 'btn-outline-success' }}" type="submit">
+          {{ "Im Mandanten sperren" if mit.aktiv else "Im Mandanten freigeben" }}
+        </button>
+      </form>
+      <form method="post" action="{{ url_for('benutzer_entfernen', benutzer_id=b.id) }}" data-confirm="Mitgliedschaft wirklich entfernen?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-outline-danger" type="submit">Entfernen</button>
+      </form>
+      {% endif %}
+      {% if ist_system_admin %}
+      <form method="post" action="{{ url_for('benutzer_aktiv', benutzer_id=b.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="ebene" value="konto">
+        <input type="hidden" name="aktiv" value="{{ '0' if b.aktiv else '1' }}">
+        <button class="btn btn-sm {{ 'btn-outline-danger' if b.aktiv else 'btn-outline-success' }}" type="submit">
+          {{ "Konto deaktivieren" if b.aktiv else "Konto aktivieren" }}
+        </button>
+      </form>
+      {% endif %}
+    </div>
+  </article>
+  {% endfor %}
+</div>
+
+{% if ist_system_admin %}
+<div class="formular-panel mb-4">
   <h2 class="h5 mb-3">Benutzer anlegen</h2>
   <form method="post" class="row g-2 align-items-end">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="aktion" value="anlegen">
     <div class="col-md-3">
       <label class="form-label" for="benutzername">Benutzername</label>
       <input class="form-control" id="benutzername" name="benutzername" required>
@@ -58,16 +181,143 @@
       <label class="form-label" for="passwort">Passwort</label>
       <input class="form-control" id="passwort" name="passwort" type="password" minlength="8" required>
     </div>
-    <div class="col-md-3">
+    <div class="col-md-2">
       <label class="form-label" for="rolle">Rolle</label>
       <select class="form-select" id="rolle" name="rolle">
         <option value="nutzer">Benutzer</option>
         <option value="admin">Administrator</option>
       </select>
     </div>
-    <div class="col-md-3">
+    <div class="col-md-2">
+      <label class="form-label" for="mandant_id_neu">Mandant</label>
+      <select class="form-select" id="mandant_id_neu" name="mandant_id">
+        {% for m in mandanten %}
+        <option value="{{ m.id }}" {% if m.id == mandant_id %}selected{% endif %}>{{ m.name }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2">
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" value="1" id="system_admin" name="system_admin">
+        <label class="form-check-label" for="system_admin">System-Admin</label>
+      </div>
       <button class="btn btn-success" type="submit">Anlegen</button>
     </div>
   </form>
+</div>
+{% endif %}
+
+<div class="formular-panel mb-4">
+  <h2 class="h5 mb-3">Einladungslink erzeugen</h2>
+  <form method="post" class="row g-2 align-items-end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="aktion" value="einladen">
+    <div class="col-md-3">
+      <label class="form-label" for="einladung_rolle">Rolle</label>
+      <select class="form-select" id="einladung_rolle" name="rolle">
+        <option value="nutzer">Benutzer</option>
+        <option value="admin">Administrator</option>
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label" for="tage">Gültig in Tagen</label>
+      <input class="form-control" id="tage" name="tage" type="number" min="1" max="90" value="7">
+    </div>
+    <div class="col-md-3">
+      <div class="form-check mb-2">
+        <input class="form-check-input" type="checkbox" value="1" id="einmalig" name="einmalig" checked>
+        <label class="form-check-label" for="einmalig">Nur einmal verwendbar</label>
+      </div>
+    </div>
+    <div class="col-md-3">
+      <button class="btn btn-success" type="submit">Link erzeugen</button>
+    </div>
+  </form>
+</div>
+
+<div class="formular-panel mb-4">
+  <h2 class="h5 mb-3">Vorhandenes Konto hinzufügen</h2>
+  <form method="post" class="row g-2 align-items-end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="aktion" value="mitglied_hinzufuegen">
+    <div class="col-md-4">
+      <label class="form-label" for="mitglied_name">Benutzername</label>
+      <input class="form-control" id="mitglied_name" name="benutzername" required>
+    </div>
+    <div class="col-md-4">
+      <label class="form-label" for="mitglied_rolle">Rolle</label>
+      <select class="form-select" id="mitglied_rolle" name="rolle">
+        <option value="nutzer">Benutzer</option>
+        <option value="admin">Administrator</option>
+      </select>
+    </div>
+    <div class="col-md-4">
+      <button class="btn btn-success" type="submit">Hinzufügen</button>
+    </div>
+  </form>
+</div>
+
+<div class="panel table-responsive verwaltung-tabelle">
+  <h2 class="h5 p-3 mb-0">Einladungen</h2>
+  <table class="table align-middle">
+    <thead>
+      <tr><th>Anfang</th><th>Rolle</th><th>Gültig bis</th><th>Status</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for e in einladungen %}
+      <tr>
+        <td><code>{{ e.anfang }}…</code></td>
+        <td>{{ "Administrator" if e.rolle == "admin" else "Benutzer" }}</td>
+        <td>{{ e.laeuft_ab_am | zeit }}</td>
+        <td>
+          {% if e.widerrufen %}
+            <span class="badge badge-status leer">widerrufen</span>
+          {% elif e.verwendet and e.einmalig %}
+            <span class="badge badge-status leer">verwendet</span>
+          {% else %}
+            <span class="badge badge-status gueltig">offen</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if not e.widerrufen %}
+          <form method="post" action="{{ url_for('einladung_widerrufen', einladung_id=e.id) }}" data-confirm="Diesen Einladungslink widerrufen?">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button class="btn btn-sm btn-outline-danger" type="submit">Widerrufen</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="text-muted">Noch keine Einladung erzeugt.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="verwaltung-karten">
+  <h2 class="h5 mb-0">Einladungen</h2>
+  {% for e in einladungen %}
+  <article class="panel p-3">
+    <div class="d-flex justify-content-between align-items-start gap-2 mb-2">
+      <code>{{ e.anfang }}…</code>
+      {% if e.widerrufen %}
+        <span class="badge badge-status leer">widerrufen</span>
+      {% elif e.verwendet and e.einmalig %}
+        <span class="badge badge-status leer">verwendet</span>
+      {% else %}
+        <span class="badge badge-status gueltig">offen</span>
+      {% endif %}
+    </div>
+    <p class="mb-2">{{ "Administrator" if e.rolle == "admin" else "Benutzer" }} · gültig bis {{ e.laeuft_ab_am | zeit }}</p>
+    {% if not e.widerrufen %}
+    <form method="post" action="{{ url_for('einladung_widerrufen', einladung_id=e.id) }}" data-confirm="Diesen Einladungslink widerrufen?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-sm btn-outline-danger" type="submit">Widerrufen</button>
+    </form>
+    {% endif %}
+  </article>
+  {% else %}
+  <p class="text-muted mb-0">Noch keine Einladung erzeugt.</p>
+  {% endfor %}
 </div>
 {% endblock %}

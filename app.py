@@ -33,12 +33,14 @@ import konto
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
-DATA_FILE = os.path.join(DATA_DIR, "saatgut.json")
-LOCK_FILE = os.path.join(DATA_DIR, "saatgut.lock")
-DRAFT_FILE = os.path.join(DATA_DIR, "entwuerfe.json")
 SECRET_FILE = os.path.join(DATA_DIR, ".secret")
-FOTOS_DIR = os.path.join(BASE_DIR, "static", "fotos")
-BACKUP_DIR = os.path.join(DATA_DIR, "sicherungen")
+LEGACY_DATA_FILE = os.path.join(DATA_DIR, "saatgut.json")
+LEGACY_DRAFT_FILE = os.path.join(DATA_DIR, "entwuerfe.json")
+LEGACY_SETTINGS_FILE = os.path.join(DATA_DIR, "einstellungen.json")
+LEGACY_BACKUP_DIR = os.path.join(DATA_DIR, "sicherungen")
+LEGACY_FOTOS_DIR = os.path.join(BASE_DIR, "static", "fotos")
+KONTO_LOCK_FILE = os.path.join(DATA_DIR, "konto.lock")
+MIGRATION_LOCK_FILE = os.path.join(DATA_DIR, "migration.lock")
 ANMELDE_VERSUCHE_DATEI = "anmeldeversuche.json"
 ANMELDE_VERSUCHE_LOCK = "anmeldeversuche.lock"
 ANMELDUNG_MAX_FEHLVERSUCHE = 5
@@ -152,6 +154,18 @@ def csrf_token() -> str:
 app.jinja_env.globals["csrf_token"] = csrf_token
 
 
+def zeit_anzeigen(wert) -> str:
+    if not wert:
+        return "–"
+    try:
+        return datetime.fromisoformat(str(wert)).strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        return str(wert)
+
+
+app.jinja_env.filters["zeit"] = zeit_anzeigen
+
+
 def aktueller_benutzer() -> dict | None:
     benutzer_id = session.get("benutzer_id")
     if not benutzer_id:
@@ -162,13 +176,93 @@ def aktueller_benutzer() -> dict | None:
     return benutzer
 
 
+def aktueller_mandant_id() -> str | None:
+    if has_request_context():
+        api_id = getattr(request, "api_mandant_id", None)
+        if api_id and konto.ist_mandant_id(api_id):
+            return api_id
+        if session.get("benutzer_id"):
+            mid = session.get("mandant_id")
+            if mid and konto.ist_mandant_id(mid):
+                return mid
+    mandanten = konto.lade_mandanten()
+    if len(mandanten) == 1:
+        return mandanten[0].get("id")
+    aktive = [m for m in mandanten if m.get("aktiv")]
+    if len(aktive) == 1:
+        return aktive[0].get("id")
+    return None
+
+
+def aktueller_mandant() -> dict | None:
+    mid = aktueller_mandant_id()
+    return konto.finde_mandant(mid) if mid else None
+
+
+def _mandant_id_oder_fehler(mandant_id: str | None = None) -> str:
+    mid = mandant_id or aktueller_mandant_id()
+    if not mid or not konto.ist_mandant_id(mid):
+        raise RuntimeError("Kein aktiver Mandant.")
+    return mid
+
+
+def mandant_daten_dir(mandant_id: str | None = None) -> str:
+    return konto.mandant_verzeichnis(_mandant_id_oder_fehler(mandant_id))
+
+
+def data_file(mandant_id: str | None = None) -> str:
+    return os.path.join(mandant_daten_dir(mandant_id), "saatgut.json")
+
+
+def lock_file(mandant_id: str | None = None) -> str:
+    return os.path.join(mandant_daten_dir(mandant_id), "saatgut.lock")
+
+
+def draft_file(mandant_id: str | None = None) -> str:
+    return os.path.join(mandant_daten_dir(mandant_id), "entwuerfe.json")
+
+
+def backup_dir(mandant_id: str | None = None) -> str:
+    return os.path.join(mandant_daten_dir(mandant_id), "sicherungen")
+
+
+def fotos_dir(mandant_id: str | None = None) -> str:
+    return os.path.join(mandant_daten_dir(mandant_id), "fotos")
+
+
+def sitzung_mandant_setzen(benutzer: dict, mandant_id: str | None = None) -> str | None:
+    erlaubt = konto.mandanten_fuer_benutzer(benutzer)
+    erlaubt_ids = {m["id"] for m in erlaubt}
+    ziel = mandant_id if mandant_id in erlaubt_ids else None
+    if not ziel:
+        aktuell = session.get("mandant_id")
+        if aktuell in erlaubt_ids:
+            ziel = aktuell
+        elif erlaubt:
+            ziel = erlaubt[0]["id"]
+    if ziel:
+        session["mandant_id"] = ziel
+    else:
+        session.pop("mandant_id", None)
+    return ziel
+
+
 @app.context_processor
 def vorlagen_werte():
     benutzer = aktueller_benutzer()
+    mandant = aktueller_mandant() if benutzer else None
+    mandant_id = mandant.get("id") if mandant else None
+    rolle = konto.rolle_im_mandanten(benutzer, mandant_id) if benutzer and mandant_id else None
+    mandanten = konto.mandanten_fuer_benutzer(benutzer) if benutzer else []
     return {
         "aktueller_benutzer": benutzer,
-        "ist_admin": bool(benutzer and benutzer.get("rolle") == "admin"),
+        "aktueller_mandant": mandant,
+        "verfuegbare_mandanten": mandanten,
+        "ist_system_admin": konto.ist_system_admin(benutzer),
+        "ist_admin": rolle == "admin",
+        "ist_mandanten_admin": rolle == "admin",
         "aktuelle_seite": request.endpoint,
+        "foto_url": foto_url,
     }
 
 
@@ -176,20 +270,34 @@ def ist_uuid(wert: str) -> bool:
     return bool(wert and UUID_RE.fullmatch(wert))
 
 
-def foto_verzeichnis(id_: str) -> str:
+def foto_verzeichnis(id_: str, mandant_id: str | None = None) -> str:
     if not ist_uuid(id_):
         raise ValueError("Ungültige Kennung.")
-    pfad = os.path.realpath(os.path.join(FOTOS_DIR, id_))
-    wurzel = os.path.realpath(FOTOS_DIR)
+    wurzel = os.path.realpath(fotos_dir(mandant_id))
+    pfad = os.path.realpath(os.path.join(wurzel, id_))
     if pfad != wurzel and not pfad.startswith(wurzel + os.sep):
         raise ValueError("Ungültiger Fotopfad.")
     return pfad
 
 
+def foto_url(foto) -> str:
+    if isinstance(foto, dict):
+        dateiname = foto.get("dateiname") or ""
+        foto_id = ""
+        teile = str(dateiname).replace("\\", "/").split("/")
+        if len(teile) >= 2 and teile[0] == "fotos":
+            foto_id = teile[1]
+        name = os.path.basename(teile[-1] if teile else "")
+        if foto_id and name:
+            return url_for("foto_ausliefern", id_=foto_id, dateiname=name)
+        return ""
+    return ""
+
+
 @contextmanager
-def daten_sperre():
+def konto_sperre():
     os.makedirs(DATA_DIR, exist_ok=True)
-    with open(LOCK_FILE, "a+", encoding="utf-8") as lock_f:
+    with open(KONTO_LOCK_FILE, "a+", encoding="utf-8") as lock_f:
         fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
         try:
             yield
@@ -197,13 +305,39 @@ def daten_sperre():
             fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
 
-def load_data() -> dict:
-    if not os.path.exists(DATA_FILE):
-        os.makedirs(DATA_DIR, exist_ok=True)
+@contextmanager
+def daten_sperre(mandant_id: str | None = None):
+    verzeichnis = mandant_daten_dir(mandant_id)
+    os.makedirs(verzeichnis, exist_ok=True)
+    with open(lock_file(mandant_id), "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def _json_atomar_schreiben(pfad: str, data) -> None:
+    verzeichnis = os.path.dirname(pfad)
+    os.makedirs(verzeichnis, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(dir=verzeichnis, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, pfad)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+
+
+def load_data(mandant_id: str | None = None) -> dict:
+    pfad = data_file(mandant_id)
+    if not os.path.exists(pfad):
         data = {"saatgut": []}
-        save_data(data)
+        save_data(data, mandant_id)
         return data
-    with open(DATA_FILE, "r", encoding="utf-8") as f:
+    with open(pfad, "r", encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         data = {"saatgut": []}
@@ -217,66 +351,49 @@ def load_data() -> dict:
     return data
 
 
-def save_data(data: dict) -> None:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=DATA_DIR, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, DATA_FILE)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        raise
+def save_data(data: dict, mandant_id: str | None = None) -> None:
+    _json_atomar_schreiben(data_file(mandant_id), data)
 
 
-def load_entwuerfe() -> dict:
-    if not os.path.exists(DRAFT_FILE):
+def load_entwuerfe(mandant_id: str | None = None) -> dict:
+    pfad = draft_file(mandant_id)
+    if not os.path.exists(pfad):
         return {}
-    with open(DRAFT_FILE, "r", encoding="utf-8") as f:
+    with open(pfad, "r", encoding="utf-8") as f:
         data = json.load(f)
     return data if isinstance(data, dict) else {}
 
 
-def save_entwuerfe(data: dict) -> None:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=DATA_DIR, suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, DRAFT_FILE)
-    except Exception:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-        raise
+def save_entwuerfe(data: dict, mandant_id: str | None = None) -> None:
+    _json_atomar_schreiben(draft_file(mandant_id), data)
 
 
-def merke_entwurf(foto_id: str) -> None:
-    entwuerfe = load_entwuerfe()
+def merke_entwurf(foto_id: str, mandant_id: str | None = None) -> None:
+    entwuerfe = load_entwuerfe(mandant_id)
     entwuerfe[foto_id] = datetime.now().isoformat(timespec="seconds")
-    save_entwuerfe(entwuerfe)
+    save_entwuerfe(entwuerfe, mandant_id)
 
 
-def vergiss_entwurf(foto_id: str) -> None:
-    entwuerfe = load_entwuerfe()
+def vergiss_entwurf(foto_id: str, mandant_id: str | None = None) -> None:
+    entwuerfe = load_entwuerfe(mandant_id)
     if foto_id in entwuerfe:
         del entwuerfe[foto_id]
-        save_entwuerfe(entwuerfe)
+        save_entwuerfe(entwuerfe, mandant_id)
 
 
-def loesche_foto_ordner(id_: str) -> None:
+def loesche_foto_ordner(id_: str, mandant_id: str | None = None) -> None:
     try:
-        pfad = foto_verzeichnis(id_)
+        pfad = foto_verzeichnis(id_, mandant_id)
     except ValueError:
         return
     if os.path.isdir(pfad):
         shutil.rmtree(pfad)
 
 
-def bereinige_alte_entwuerfe() -> None:
+def bereinige_alte_entwuerfe(mandant_id: str | None = None) -> None:
     grenze = datetime.now() - timedelta(hours=24)
-    entwuerfe = load_entwuerfe()
-    data = load_data()
+    entwuerfe = load_entwuerfe(mandant_id)
+    data = load_data(mandant_id)
     bekannte_ids = {e.get("id") for e in data.get("saatgut", [])}
     geblieben = {}
     for foto_id, zeit in entwuerfe.items():
@@ -287,9 +404,9 @@ def bereinige_alte_entwuerfe() -> None:
         if foto_id in bekannte_ids or angelegt >= grenze:
             geblieben[foto_id] = zeit
             continue
-        loesche_foto_ordner(foto_id)
+        loesche_foto_ordner(foto_id, mandant_id)
     if geblieben != entwuerfe:
-        save_entwuerfe(geblieben)
+        save_entwuerfe(geblieben, mandant_id)
 
 
 def find_by_id(liste: list, id_: str) -> dict | None:
@@ -994,10 +1111,14 @@ def anreichern(eintrag: dict) -> dict:
 def login_erforderlich(view):
     @wraps(view)
     def wrapper(*args, **kwargs):
-        if not aktueller_benutzer():
+        benutzer = aktueller_benutzer()
+        if not benutzer:
             if request.path.startswith("/saatgut/") and request.method == "POST":
                 return jsonify({"error": "Bitte zuerst anmelden."}), 401
             return redirect(url_for("anmelden", next=request.path))
+        if not aktueller_mandant_id() or not konto.darf_mandant_nutzen(benutzer, aktueller_mandant_id()):
+            flash("Für dieses Konto ist kein aktiver Mandant hinterlegt.", "danger")
+            return redirect(url_for("kein_mandant"))
         return view(*args, **kwargs)
 
     return wrapper
@@ -1009,7 +1130,22 @@ def admin_erforderlich(view):
         benutzer = aktueller_benutzer()
         if not benutzer:
             return redirect(url_for("anmelden", next=request.path))
-        if benutzer.get("rolle") != "admin":
+        mandant_id = aktueller_mandant_id()
+        if not mandant_id or not konto.ist_mandanten_admin(benutzer, mandant_id):
+            flash("Dafür fehlen die Rechte.", "danger")
+            return redirect(url_for("bestand"))
+        return view(*args, **kwargs)
+
+    return wrapper
+
+
+def system_admin_erforderlich(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        benutzer = aktueller_benutzer()
+        if not benutzer:
+            return redirect(url_for("anmelden", next=request.path))
+        if not konto.ist_system_admin(benutzer):
             flash("Dafür fehlen die Rechte.", "danger")
             return redirect(url_for("bestand"))
         return view(*args, **kwargs)
@@ -1024,6 +1160,9 @@ def _bearer_token() -> str:
     return ""
 
 
+OEFFENTLICHE_ENDPUNKTE = {"anmelden", "einrichten", "einladung_seite", "static"}
+
+
 @app.before_request
 def vor_jeder_anfrage():
     if request.endpoint == "static":
@@ -1031,16 +1170,26 @@ def vor_jeder_anfrage():
     if request.path.startswith("/api/"):
         if not konto.hat_benutzer():
             return jsonify({"error": "Zuerst einen Administrator anlegen."}), 503
-        benutzer = konto.benutzer_fuer_token(_bearer_token())
-        if not benutzer:
+        benutzer, token = konto.token_und_benutzer(_bearer_token())
+        if not benutzer or not token:
             return jsonify({"error": "API-Token fehlt oder ist ungültig."}), 401
         request.api_benutzer = benutzer
+        request.api_mandant_id = token.get("mandant_id")
         return None
     if not konto.hat_benutzer():
         if request.endpoint != "einrichten":
             return redirect(url_for("einrichten"))
-    elif request.endpoint not in ("anmelden", "einrichten") and not aktueller_benutzer():
+    elif request.endpoint not in OEFFENTLICHE_ENDPUNKTE and not aktueller_benutzer():
         return redirect(url_for("anmelden", next=request.path))
+    elif aktueller_benutzer() and request.endpoint not in OEFFENTLICHE_ENDPUNKTE | {"abmelden", "kein_mandant", "mandant_wechseln"}:
+        benutzer = aktueller_benutzer()
+        sitzung_mandant_setzen(benutzer)
+        mandant_id = aktueller_mandant_id()
+        if request.endpoint != "foto_ausliefern" and (
+            not mandant_id or not konto.darf_mandant_nutzen(benutzer, mandant_id)
+        ):
+            if request.endpoint != "kein_mandant":
+                return redirect(url_for("kein_mandant"))
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
         token = request.form.get("csrf_token") or request.headers.get("X-CSRF-Token")
         if not token or token != session.get("csrf_token"):
@@ -1058,18 +1207,27 @@ def einrichten():
         token = request.form.get("csrf_token")
         if not token or token != session.get("csrf_token"):
             abort(400)
-        with daten_sperre():
+        with konto_sperre():
             if konto.hat_benutzer():
                 return redirect(url_for("anmelden"))
+            mandant_name = request.form.get("mandant_name", "").strip() or konto.STANDARD_MANDANT_NAME
+            mandant, mandant_fehler = konto.mandant_anlegen(mandant_name, konto.STANDARD_MANDANT_ID)
+            if mandant_fehler and not konto.finde_mandant(konto.STANDARD_MANDANT_ID):
+                flash(mandant_fehler, "danger")
+                return render_template("einrichten.html")
+            mandant_id = (mandant or konto.finde_mandant(konto.STANDARD_MANDANT_ID) or {}).get("id")
             eintrag, fehler = konto.benutzer_anlegen(
                 request.form.get("benutzername", ""),
                 request.form.get("passwort", ""),
                 "admin",
+                system_admin=True,
+                mandant_id=mandant_id,
             )
         if fehler:
             flash(fehler, "danger")
             return render_template("einrichten.html")
         session["benutzer_id"] = eintrag["id"]
+        sitzung_mandant_setzen(eintrag, mandant_id)
         flash("Administrator angelegt.", "success")
         return redirect(url_for("bestand"))
     return render_template("einrichten.html")
@@ -1258,6 +1416,7 @@ def anmelden():
         if eintrag:
             loesche_fehlversuche(benutzername)
             session["benutzer_id"] = eintrag["id"]
+            sitzung_mandant_setzen(eintrag)
             ziel = request.args.get("next") or url_for("bestand")
             if not ziel.startswith("/") or ziel.startswith("//"):
                 ziel = url_for("bestand")
@@ -1272,38 +1431,222 @@ def anmelden():
 @app.route("/abmelden", methods=["POST"])
 def abmelden():
     session.pop("benutzer_id", None)
+    session.pop("mandant_id", None)
     flash("Abgemeldet.", "success")
     return redirect(url_for("anmelden"))
 
 
-def migriere_ablaufdaten() -> None:
-    with daten_sperre():
-        data = load_data()
-        geaendert = False
-        for eintrag in data.get("saatgut", []):
-            raw = eintrag.get("ablaufdatum")
-            if not raw:
-                continue
-            if MONAT_RE.fullmatch(str(raw)):
-                continue
-            treffer = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", str(raw))
-            if treffer and MONAT_RE.fullmatch(f"{treffer.group(1)}-{treffer.group(2)}"):
-                eintrag["ablaufdatum"] = f"{treffer.group(1)}-{treffer.group(2)}"
-                geaendert = True
-                continue
-            treffer = re.fullmatch(r"\d{2}\.(\d{2})\.(\d{4})(?:-\d{2})?", str(raw))
-            if treffer:
-                eintrag["ablaufdatum"] = f"{treffer.group(2)}-{treffer.group(1)}"
-                geaendert = True
-                continue
-            eintrag["ablaufdatum"] = None
+@app.route("/kein-mandant")
+def kein_mandant():
+    if not aktueller_benutzer():
+        return redirect(url_for("anmelden"))
+    return render_template("kein_mandant.html")
+
+
+@app.route("/mandant/wechseln", methods=["POST"])
+def mandant_wechseln():
+    benutzer = aktueller_benutzer()
+    if not benutzer:
+        return redirect(url_for("anmelden"))
+    mandant_id = request.form.get("mandant_id", "").strip()
+    if not konto.darf_mandant_nutzen(benutzer, mandant_id):
+        flash("Dieser Mandant ist nicht verfügbar.", "danger")
+        return redirect(url_for("bestand"))
+    session["mandant_id"] = mandant_id
+    mandant = konto.finde_mandant(mandant_id)
+    flash(f'Mandant „{mandant["name"]}“ ist jetzt aktiv.', "success")
+    ziel = request.form.get("weiter") or url_for("bestand")
+    if not str(ziel).startswith("/") or str(ziel).startswith("//"):
+        ziel = url_for("bestand")
+    return redirect(ziel)
+
+
+def _legacy_daten_vorhanden() -> bool:
+    kandidaten = [
+        LEGACY_DATA_FILE,
+        os.path.join(DATA_DIR, "benutzer.json"),
+        LEGACY_SETTINGS_FILE,
+        LEGACY_DRAFT_FILE,
+        os.path.join(DATA_DIR, "tokens.json"),
+        LEGACY_BACKUP_DIR,
+    ]
+    for pfad in kandidaten:
+        if os.path.isfile(pfad):
+            return True
+        if os.path.isdir(pfad) and any(
+            name not in {".gitkeep"} for name in os.listdir(pfad)
+        ):
+            return True
+    return False
+
+
+def _kopiere_datei_wenn_fehlt(quelle: str, ziel: str) -> None:
+    if not os.path.isfile(quelle) or os.path.exists(ziel):
+        return
+    os.makedirs(os.path.dirname(ziel), exist_ok=True)
+    shutil.copy2(quelle, ziel)
+
+
+def _kopiere_ordner_inhalt(quelle: str, ziel: str) -> None:
+    if not os.path.isdir(quelle):
+        return
+    os.makedirs(ziel, exist_ok=True)
+    for name in os.listdir(quelle):
+        src = os.path.join(quelle, name)
+        dst = os.path.join(ziel, name)
+        if os.path.isdir(src):
+            _kopiere_ordner_inhalt(src, dst)
+        elif os.path.isfile(src) and not os.path.exists(dst):
+            shutil.copy2(src, dst)
+
+
+def _foto_ids_aus_daten() -> set[str]:
+    ids = set()
+    if os.path.isfile(LEGACY_DATA_FILE):
+        try:
+            with open(LEGACY_DATA_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            for eintrag in (data.get("saatgut") or []) if isinstance(data, dict) else []:
+                if ist_uuid(str(eintrag.get("id", ""))):
+                    ids.add(eintrag["id"])
+                for foto in eintrag.get("fotos") or []:
+                    teile = str(foto.get("dateiname") or "").replace("\\", "/").split("/")
+                    if len(teile) >= 2 and teile[0] == "fotos" and ist_uuid(teile[1]):
+                        ids.add(teile[1])
+        except (OSError, json.JSONDecodeError, TypeError, AttributeError):
+            pass
+    if os.path.isfile(LEGACY_DRAFT_FILE):
+        try:
+            with open(LEGACY_DRAFT_FILE, "r", encoding="utf-8") as f:
+                entwuerfe = json.load(f)
+            if isinstance(entwuerfe, dict):
+                ids.update(foto_id for foto_id in entwuerfe if ist_uuid(str(foto_id)))
+        except (OSError, json.JSONDecodeError):
+            pass
+    if os.path.isdir(LEGACY_FOTOS_DIR):
+        try:
+            for name in os.listdir(LEGACY_FOTOS_DIR):
+                if ist_uuid(name) and os.path.isdir(os.path.join(LEGACY_FOTOS_DIR, name)):
+                    ids.add(name)
+        except OSError:
+            pass
+    return ids
+
+
+def _migriere_fotos(mandant_id: str) -> None:
+    ziel_wurzel = fotos_dir(mandant_id)
+    os.makedirs(ziel_wurzel, exist_ok=True)
+    for foto_id in _foto_ids_aus_daten():
+        quelle = os.path.join(LEGACY_FOTOS_DIR, foto_id)
+        ziel = os.path.join(ziel_wurzel, foto_id)
+        if os.path.isdir(quelle):
+            _kopiere_ordner_inhalt(quelle, ziel)
+
+
+def _migriere_benutzer(mandant_id: str) -> None:
+    liste = konto.lade_benutzer()
+    geaendert = False
+    for eintrag in liste:
+        if "mitgliedschaften" not in eintrag:
+            rolle = eintrag.get("rolle") or "nutzer"
+            eintrag["system_admin"] = rolle == "admin"
+            eintrag["mitgliedschaften"] = [{
+                "mandant_id": mandant_id,
+                "rolle": "admin" if rolle == "admin" else "nutzer",
+                "aktiv": True,
+            }]
+            eintrag.pop("rolle", None)
             geaendert = True
-        if geaendert:
-            save_data(data)
-        bereinige_alte_entwuerfe()
+        else:
+            eintrag.setdefault("system_admin", False)
+            if eintrag.get("rolle"):
+                eintrag.pop("rolle", None)
+                geaendert = True
+    if geaendert:
+        konto.speichere_benutzer(liste)
 
 
-migriere_ablaufdaten()
+def _migriere_tokens(mandant_id: str) -> None:
+    tokens = konto.lade_tokens()
+    geaendert = False
+    for token in tokens:
+        if not token.get("mandant_id"):
+            token["mandant_id"] = mandant_id
+            geaendert = True
+    if geaendert:
+        konto.speichere_tokens(tokens)
+
+
+def migriere_mandanten() -> None:
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(MIGRATION_LOCK_FILE, "a+", encoding="utf-8") as lock_f:
+        fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+        try:
+            if os.path.exists(os.path.join(DATA_DIR, "mandanten.json")):
+                return
+            if not _legacy_daten_vorhanden() and not konto.hat_benutzer():
+                return
+            mandant_id = konto.STANDARD_MANDANT_ID
+            ziel = os.path.join(DATA_DIR, "mandanten", mandant_id)
+            os.makedirs(os.path.join(ziel, "fotos"), exist_ok=True)
+            os.makedirs(os.path.join(ziel, "sicherungen"), exist_ok=True)
+            _kopiere_datei_wenn_fehlt(LEGACY_DATA_FILE, os.path.join(ziel, "saatgut.json"))
+            _kopiere_datei_wenn_fehlt(LEGACY_DRAFT_FILE, os.path.join(ziel, "entwuerfe.json"))
+            _kopiere_datei_wenn_fehlt(LEGACY_SETTINGS_FILE, os.path.join(ziel, "einstellungen.json"))
+            _kopiere_ordner_inhalt(LEGACY_BACKUP_DIR, os.path.join(ziel, "sicherungen"))
+            _migriere_fotos(mandant_id)
+            _migriere_benutzer(mandant_id)
+            _migriere_tokens(mandant_id)
+            konto.speichere_mandanten([{
+                "id": mandant_id,
+                "name": konto.STANDARD_MANDANT_NAME,
+                "erstellt_am": datetime.now().isoformat(timespec="seconds"),
+                "aktiv": True,
+            }])
+        finally:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+
+
+def migriere_ablaufdaten() -> None:
+    for mandant in konto.lade_mandanten():
+        mandant_id = mandant.get("id")
+        if not mandant_id:
+            continue
+        try:
+            with daten_sperre(mandant_id):
+                data = load_data(mandant_id)
+                geaendert = False
+                for eintrag in data.get("saatgut", []):
+                    raw = eintrag.get("ablaufdatum")
+                    if not raw:
+                        continue
+                    if MONAT_RE.fullmatch(str(raw)):
+                        continue
+                    treffer = re.fullmatch(r"(\d{4})-(\d{2})-\d{2}", str(raw))
+                    if treffer and MONAT_RE.fullmatch(f"{treffer.group(1)}-{treffer.group(2)}"):
+                        eintrag["ablaufdatum"] = f"{treffer.group(1)}-{treffer.group(2)}"
+                        geaendert = True
+                        continue
+                    treffer = re.fullmatch(r"\d{2}\.(\d{2})\.(\d{4})(?:-\d{2})?", str(raw))
+                    if treffer:
+                        eintrag["ablaufdatum"] = f"{treffer.group(2)}-{treffer.group(1)}"
+                        geaendert = True
+                        continue
+                    eintrag["ablaufdatum"] = None
+                    geaendert = True
+                if geaendert:
+                    save_data(data, mandant_id)
+                bereinige_alte_entwuerfe(mandant_id)
+        except RuntimeError:
+            continue
+
+
+def app_starten() -> None:
+    migriere_mandanten()
+    migriere_ablaufdaten()
+
+
+app_starten()
 
 
 @app.route("/")
@@ -1704,7 +2047,7 @@ def saatgut_ocr():
             if not datei or not datei.filename:
                 continue
             rel = speichere_upload(datei, foto_id, seite)
-            gespeichert.append(os.path.join(BASE_DIR, "static", rel))
+            gespeichert.append(os.path.join(foto_verzeichnis(foto_id), os.path.basename(rel)))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     with daten_sperre():
@@ -1809,7 +2152,7 @@ def saatgut_neu_via_foto():
 
 
 @app.route("/export")
-@login_erforderlich
+@admin_erforderlich
 def exportieren():
     puffer = io.BytesIO()
     data = load_data()
@@ -1832,7 +2175,7 @@ def exportieren():
 
 
 @app.route("/import", methods=["POST"])
-@login_erforderlich
+@admin_erforderlich
 def importieren():
     datei = request.files.get("sicherung")
     if not datei or not datei.filename:
@@ -1850,9 +2193,9 @@ def importieren():
                 if not ist_uuid(str(eintrag.get("id", ""))):
                     raise ValueError("Die Sicherung enthält eine ungültige Kennung.")
             with daten_sperre():
-                os.makedirs(BACKUP_DIR, exist_ok=True)
-                if os.path.exists(DATA_FILE):
-                    shutil.copy2(DATA_FILE, os.path.join(BACKUP_DIR, f"vor-import-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"))
+                os.makedirs(backup_dir(), exist_ok=True)
+                if os.path.exists(data_file()):
+                    shutil.copy2(data_file(), os.path.join(backup_dir(), f"vor-import-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"))
                 for name in namen:
                     if name == "saatgut.json" or name.endswith("/"):
                         continue
@@ -2012,50 +2355,252 @@ def api_ki():
     return jsonify(konto.einstellungen_oeffentlich())
 
 
+def _einladungslink(roh: str) -> str:
+    return request.url_root.rstrip("/") + url_for("einladung_seite", token=roh)
+
+
+@app.route("/fotos/<id_>/<dateiname>")
+@login_erforderlich
+def foto_ausliefern(id_, dateiname):
+    if not ist_uuid(id_):
+        abort(404)
+    name = os.path.basename(dateiname or "")
+    if not name or name != dateiname or name in {".", ".."}:
+        abort(404)
+    if "/" in dateiname or "\\" in dateiname:
+        abort(404)
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in ALLOWED_EXTENSIONS and ext != ".jpg":
+        abort(404)
+    try:
+        ordner = foto_verzeichnis(id_)
+    except (ValueError, RuntimeError):
+        abort(404)
+    pfad = os.path.realpath(os.path.join(ordner, name))
+    wurzel = os.path.realpath(ordner)
+    if pfad != wurzel and not pfad.startswith(wurzel + os.sep):
+        abort(404)
+    if not os.path.isfile(pfad):
+        abort(404)
+    return send_file(pfad)
+
+
 @app.route("/benutzer", methods=["GET", "POST"])
 @admin_erforderlich
 def benutzer_verwalten():
+    benutzer = aktueller_benutzer()
+    mandant_id = aktueller_mandant_id()
+    neue_einladung = session.pop("neue_einladung", None)
     if request.method == "POST":
-        with daten_sperre():
-            _, fehler = konto.benutzer_anlegen(
-                request.form.get("benutzername", ""),
-                request.form.get("passwort", ""),
-                request.form.get("rolle", "nutzer"),
-            )
-        if fehler:
-            flash(fehler, "danger")
-        else:
-            flash("Benutzer angelegt.", "success")
+        aktion = request.form.get("aktion", "anlegen")
+        with konto_sperre():
+            if aktion == "einladen":
+                roh, _eintrag, fehler = konto.einladung_anlegen(
+                    mandant_id,
+                    request.form.get("rolle", "nutzer"),
+                    benutzer["id"],
+                    request.form.get("tage", konto.EINLADUNG_TAGE),
+                    request.form.get("einmalig", "1") == "1",
+                )
+                if fehler:
+                    flash(fehler, "danger")
+                else:
+                    session["neue_einladung"] = _einladungslink(roh)
+                    flash("Einladungslink erzeugt. Bitte jetzt kopieren und teilen.", "success")
+            elif aktion == "mitglied_hinzufuegen":
+                ziel = konto.finde_nach_name(request.form.get("benutzername", ""))
+                if not ziel:
+                    flash("Benutzer nicht gefunden.", "danger")
+                else:
+                    fehler = konto.mitgliedschaft_setzen(
+                        ziel["id"], mandant_id, request.form.get("rolle", "nutzer"), True
+                    )
+                    flash(fehler or "Mitgliedschaft gespeichert.", "danger" if fehler else "success")
+            elif konto.ist_system_admin(benutzer):
+                ziel_mandant = request.form.get("mandant_id") or mandant_id
+                _, fehler = konto.benutzer_anlegen(
+                    request.form.get("benutzername", ""),
+                    request.form.get("passwort", ""),
+                    request.form.get("rolle", "nutzer"),
+                    system_admin=request.form.get("system_admin") == "1",
+                    mandant_id=ziel_mandant,
+                )
+                flash(fehler or "Benutzer angelegt.", "danger" if fehler else "success")
+            else:
+                flash("Neue Konten legt der System-Administrator an oder vergibt einen Einladungslink.", "danger")
         return redirect(url_for("benutzer_verwalten"))
-    return render_template("benutzer.html", benutzer=konto.lade_benutzer())
+
+    if konto.ist_system_admin(benutzer):
+        liste = konto.lade_benutzer()
+    else:
+        liste = [
+            b for b in konto.lade_benutzer()
+            if konto.mitgliedschaft(b, mandant_id)
+        ]
+    einladungen = [
+        e for e in konto.lade_einladungen()
+        if e.get("mandant_id") == mandant_id
+    ]
+    return render_template(
+        "benutzer.html",
+        benutzer=liste,
+        mandanten=konto.lade_mandanten(),
+        einladungen=einladungen,
+        neue_einladung=neue_einladung,
+        mandant_id=mandant_id,
+    )
 
 
 @app.route("/benutzer/<benutzer_id>/aktiv", methods=["POST"])
 @admin_erforderlich
 def benutzer_aktiv(benutzer_id):
     aktiv = request.form.get("aktiv") == "1"
-    with daten_sperre():
-        liste = konto.lade_benutzer()
-        eintrag = next((b for b in liste if b.get("id") == benutzer_id), None)
-        if eintrag is None:
-            flash("Benutzer nicht gefunden.", "danger")
-            return redirect(url_for("benutzer_verwalten"))
-        if not aktiv and eintrag.get("rolle") == "admin" and len(konto.aktive_admins(liste)) <= 1:
-            flash("Der letzte Administrator kann nicht deaktiviert werden.", "danger")
-            return redirect(url_for("benutzer_verwalten"))
-        eintrag["aktiv"] = aktiv
-        konto.speichere_benutzer(liste)
-    flash("Benutzer aktualisiert.", "success")
+    benutzer = aktueller_benutzer()
+    mandant_id = aktueller_mandant_id()
+    with konto_sperre():
+        if konto.ist_system_admin(benutzer) and request.form.get("ebene") == "konto":
+            fehler = konto.benutzer_aktiv_setzen(benutzer_id, aktiv)
+        else:
+            ziel = konto.finde_benutzer(benutzer_id)
+            mit = konto.mitgliedschaft(ziel, mandant_id) if ziel else None
+            if not mit:
+                fehler = "Mitgliedschaft nicht gefunden."
+            else:
+                fehler = konto.mitgliedschaft_setzen(
+                    benutzer_id, mandant_id, mit.get("rolle") or "nutzer", aktiv
+                )
+    flash(fehler or "Benutzer aktualisiert.", "danger" if fehler else "success")
     return redirect(url_for("benutzer_verwalten"))
 
 
 @app.route("/benutzer/<benutzer_id>/passwort", methods=["POST"])
-@admin_erforderlich
+@system_admin_erforderlich
 def benutzer_passwort(benutzer_id):
-    with daten_sperre():
+    with konto_sperre():
         fehler = konto.passwort_setzen(benutzer_id, request.form.get("passwort", ""))
     flash(fehler or "Passwort gesetzt.", "danger" if fehler else "success")
     return redirect(url_for("benutzer_verwalten"))
+
+
+@app.route("/benutzer/<benutzer_id>/rolle", methods=["POST"])
+@admin_erforderlich
+def benutzer_rolle(benutzer_id):
+    mandant_id = aktueller_mandant_id()
+    rolle = request.form.get("rolle", "nutzer")
+    with konto_sperre():
+        ziel = konto.finde_benutzer(benutzer_id)
+        mit = konto.mitgliedschaft(ziel, mandant_id) if ziel else None
+        aktiv = True if not mit else mit.get("aktiv", True)
+        fehler = konto.mitgliedschaft_setzen(benutzer_id, mandant_id, rolle, aktiv)
+        if konto.ist_system_admin(aktueller_benutzer()) and request.form.get("system_admin") is not None:
+            sys_fehler = konto.system_admin_setzen(benutzer_id, request.form.get("system_admin") == "1")
+            fehler = fehler or sys_fehler
+    flash(fehler or "Rolle aktualisiert.", "danger" if fehler else "success")
+    return redirect(url_for("benutzer_verwalten"))
+
+
+@app.route("/benutzer/<benutzer_id>/entfernen", methods=["POST"])
+@admin_erforderlich
+def benutzer_entfernen(benutzer_id):
+    with konto_sperre():
+        fehler = konto.mitgliedschaft_entfernen(benutzer_id, aktueller_mandant_id())
+    flash(fehler or "Mitgliedschaft entfernt.", "danger" if fehler else "success")
+    return redirect(url_for("benutzer_verwalten"))
+
+
+@app.route("/einladungen/<einladung_id>/widerrufen", methods=["POST"])
+@admin_erforderlich
+def einladung_widerrufen(einladung_id):
+    benutzer = aktueller_benutzer()
+    mandant_id = None if konto.ist_system_admin(benutzer) else aktueller_mandant_id()
+    with konto_sperre():
+        ok = konto.einladung_widerrufen(einladung_id, mandant_id)
+    flash("Einladung widerrufen." if ok else "Einladung nicht gefunden.", "success" if ok else "danger")
+    return redirect(url_for("benutzer_verwalten"))
+
+
+@app.route("/einladung/<token>", methods=["GET", "POST"])
+def einladung_seite(token):
+    eintrag = konto.einladung_nach_token(token)
+    fehler = konto.einladung_fehler(eintrag)
+    mandant = konto.finde_mandant(eintrag["mandant_id"]) if eintrag else None
+    if request.method == "POST":
+        if fehler:
+            return render_template("einladung.html", fehler=fehler, einladung=eintrag, mandant=mandant, token=token)
+        aktion = request.form.get("aktion", "registrieren")
+        with konto_sperre():
+            eintrag = konto.einladung_nach_token(token)
+            fehler = konto.einladung_fehler(eintrag)
+            if fehler:
+                return render_template("einladung.html", fehler=fehler, einladung=eintrag, mandant=mandant, token=token)
+            if aktion == "annehmen":
+                benutzer = aktueller_benutzer()
+                if not benutzer:
+                    return redirect(url_for("anmelden", next=request.path))
+                vorhandene = konto.mitgliedschaft_setzen(
+                    benutzer["id"], eintrag["mandant_id"], eintrag.get("rolle") or "nutzer", True
+                )
+                if vorhandene:
+                    flash(vorhandene, "danger")
+                    return redirect(url_for("bestand"))
+                konto.einladung_verbrauchen(eintrag["id"], benutzer["id"])
+                session["mandant_id"] = eintrag["mandant_id"]
+                flash("Einladung angenommen.", "success")
+                return redirect(url_for("bestand"))
+            if aktueller_benutzer():
+                flash("Du bist schon angemeldet. Bitte die Einladung annehmen.", "danger")
+                return redirect(url_for("einladung_seite", token=token))
+            neu, anlege_fehler = konto.benutzer_anlegen(
+                request.form.get("benutzername", ""),
+                request.form.get("passwort", ""),
+                eintrag.get("rolle") or "nutzer",
+                system_admin=False,
+                mandant_id=eintrag["mandant_id"],
+            )
+            if anlege_fehler:
+                flash(anlege_fehler, "danger")
+                return render_template("einladung.html", fehler=None, einladung=eintrag, mandant=mandant, token=token)
+            konto.einladung_verbrauchen(eintrag["id"], neu["id"])
+        session["benutzer_id"] = neu["id"]
+        session["mandant_id"] = eintrag["mandant_id"]
+        flash("Konto angelegt und Mandant beigetreten.", "success")
+        return redirect(url_for("bestand"))
+    return render_template(
+        "einladung.html",
+        fehler=fehler,
+        einladung=eintrag,
+        mandant=mandant,
+        token=token,
+    )
+
+
+@app.route("/mandanten", methods=["GET", "POST"])
+@system_admin_erforderlich
+def mandanten_verwalten():
+    if request.method == "POST":
+        with konto_sperre():
+            _, fehler = konto.mandant_anlegen(request.form.get("name", ""))
+        flash(fehler or "Mandant angelegt.", "danger" if fehler else "success")
+        return redirect(url_for("mandanten_verwalten"))
+    return render_template("mandanten.html", mandanten=konto.lade_mandanten())
+
+
+@app.route("/mandanten/<mandant_id>/name", methods=["POST"])
+@system_admin_erforderlich
+def mandant_name(mandant_id):
+    with konto_sperre():
+        fehler = konto.mandant_umbenennen(mandant_id, request.form.get("name", ""))
+    flash(fehler or "Mandant umbenannt.", "danger" if fehler else "success")
+    return redirect(url_for("mandanten_verwalten"))
+
+
+@app.route("/mandanten/<mandant_id>/aktiv", methods=["POST"])
+@system_admin_erforderlich
+def mandant_aktiv(mandant_id):
+    with konto_sperre():
+        fehler = konto.mandant_aktiv_setzen(mandant_id, request.form.get("aktiv") == "1")
+    flash(fehler or "Mandant aktualisiert.", "danger" if fehler else "success")
+    return redirect(url_for("mandanten_verwalten"))
 
 
 @app.route("/konto", methods=["GET", "POST"])
@@ -2068,7 +2613,7 @@ def konto_seite():
         if not konto.anmelden(benutzer["benutzername"], aktuell):
             flash("Das aktuelle Passwort stimmt nicht.", "danger")
         else:
-            with daten_sperre():
+            with konto_sperre():
                 fehler = konto.passwort_setzen(benutzer["id"], neu)
             flash(fehler or "Passwort geändert.", "danger" if fehler else "success")
         return redirect(url_for("konto_seite"))
@@ -2080,26 +2625,37 @@ def konto_seite():
 def token_verwalten():
     benutzer = aktueller_benutzer()
     neuer_token = session.pop("neuer_token", None)
+    mandant_id = aktueller_mandant_id()
     if request.method == "POST":
-        with daten_sperre():
-            roh, fehler = konto.token_anlegen(benutzer["id"], request.form.get("name", ""))
+        ziel_mandant = request.form.get("mandant_id") or mandant_id
+        with konto_sperre():
+            roh, fehler = konto.token_anlegen(benutzer["id"], request.form.get("name", ""), ziel_mandant)
         if fehler:
             flash(fehler, "danger")
             return redirect(url_for("token_verwalten"))
         session["neuer_token"] = roh
         return redirect(url_for("token_verwalten"))
-    tokens = konto.lade_tokens()
-    if benutzer.get("rolle") != "admin":
+    tokens = [t for t in konto.lade_tokens() if t.get("mandant_id") == mandant_id]
+    if not konto.ist_mandanten_admin(benutzer, mandant_id):
         tokens = [t for t in tokens if t.get("benutzer_id") == benutzer["id"]]
     namen = {b["id"]: b["benutzername"] for b in konto.lade_benutzer()}
-    return render_template("token.html", tokens=tokens, namen=namen, neuer_token=neuer_token)
+    mandanten_namen = {m["id"]: m["name"] for m in konto.lade_mandanten()}
+    return render_template(
+        "token.html",
+        tokens=tokens,
+        namen=namen,
+        neuer_token=neuer_token,
+        mandanten=konto.mandanten_fuer_benutzer(benutzer),
+        mandanten_namen=mandanten_namen,
+        mandant_id=mandant_id,
+    )
 
 
 @app.route("/token/<token_id>/widerrufen", methods=["POST"])
 @login_erforderlich
 def token_widerrufen(token_id):
-    with daten_sperre():
-        ok = konto.token_widerrufen(token_id, aktueller_benutzer())
+    with konto_sperre():
+        ok = konto.token_widerrufen(token_id, aktueller_benutzer(), aktueller_mandant_id())
     flash("Token widerrufen." if ok else "Token nicht gefunden.", "success" if ok else "danger")
     return redirect(url_for("token_verwalten"))
 
@@ -2112,7 +2668,7 @@ def einstellungen():
         if anbieter not in konto.ANBIETER:
             flash("Unbekannter Anbieter.", "danger")
             return redirect(url_for("einstellungen"))
-        with daten_sperre():
+        with konto_sperre():
             data = konto.lade_einstellungen()
             data["anbieter"] = anbieter
             for kennung in konto.ANBIETER:

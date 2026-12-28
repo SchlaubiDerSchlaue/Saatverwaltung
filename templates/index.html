@@ -61,7 +61,7 @@
         <td data-value="{{ e.name }}">
           <div class="saat-name">
             {% if foto %}
-              <img class="saat-foto" src="{{ url_for('static', filename=foto.dateiname) }}" alt="">
+              <img class="saat-foto" src="{{ foto_url(foto) }}" alt="">
             {% else %}
               <span class="saat-platzhalter">{{ e.name[:1] }}</span>
             {% endif %}
@@ -103,7 +103,7 @@
     <div class="d-flex justify-content-between align-items-start gap-2">
       <div class="saat-name">
         {% if foto %}
-          <img class="saat-foto" src="{{ url_for('static', filename=foto.dateiname) }}" alt="">
+          <img class="saat-foto" src="{{ foto_url(foto) }}" alt="">
         {% else %}
           <span class="saat-platzhalter">{{ e.name[:1] }}</span>
         {% endif %}
@@ -143,6 +143,7 @@
   </div>
 {% endif %}
 
+{% if ist_admin %}
 <div class="panel mt-4">
   <div class="p-3 p-md-4">
     <h2 class="h5">Sicherung</h2>
@@ -160,6 +161,7 @@
     </div>
   </div>
 </div>
+{% endif %}
 
 <script>
 (function () {

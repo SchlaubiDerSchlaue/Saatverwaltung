@@ -4,7 +4,7 @@
 <div class="mb-4 kopfzeile">
   <p class="lead-text mb-1">Foto-Erkennung</p>
   <h1 class="seitentitel">KI-Zugänge</h1>
-  <p class="lead-text mt-2 mb-0">Hier hinterlegte Schlüssel nutzt die Foto-Erkennung. Dieselben Zugänge sind für eine spätere MCP-Anbindung vorgesehen. Gespeicherte Schlüssel werden nicht wieder angezeigt.</p>
+  <p class="lead-text mt-2 mb-0">Diese KI-Zugänge gelten nur für den aktuellen Mandanten{% if aktueller_mandant %} „{{ aktueller_mandant.name }}“{% endif %}. Gespeicherte Schlüssel werden nicht wieder angezeigt.</p>
 </div>
 
 <form method="post">

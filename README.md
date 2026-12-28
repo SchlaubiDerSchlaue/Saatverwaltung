@@ -13,9 +13,11 @@ pip install -r requirements.txt
 flask --app app run -h 127.0.0.1 -p 8765
 ```
 
-Danach im Browser `http://127.0.0.1:8765` öffnen. Beim ersten Start legst du einen Administrator an. Weitere Benutzer, API-Token und KI-Zugänge stehen danach in der Navigation.
+Danach im Browser `http://127.0.0.1:8765` öffnen. Beim ersten Start legst du den ersten System-Administrator und den ersten Mandanten (Garten oder Haushalt) an. Es gibt keine offene Selbstregistrierung. Weitere Mandanten und Konten legt der System-Administrator an oder verschickt Einladungslinks. Ein Mandant kann mehrere Benutzer haben, damit sich mehrere Personen einen Garten teilen. Wer mehreren Mandanten angehört, wechselt den aktiven Garten in der Navigation.
 
-Der Bestand liegt in `data/saatgut.json`, die Fotos unter `static/fotos/`. Beides bleibt lokal. Über „Sicherung“ lässt sich ein ZIP mit Bestand und Fotos herunterladen und später wieder einspielen.
+Globale Dateien liegen in `data/`: `mandanten.json`, `benutzer.json`, `einladungen.json`, `tokens.json`. Bestand, Entwürfe, KI-Einstellungen, Sicherungen und Fotos liegen getrennt unter `data/mandanten/<mandant_id>/`. Fotos sind nur nach Anmeldung und nur im eigenen Mandanten über `/fotos/...` erreichbar. Über „Sicherung“ lädt ein Mandanten-Administrator ein ZIP mit Bestand und Fotos herunter und spielt es später wieder ein.
+
+Beim ersten Start nach dem Update übernimmt die App vorhandene Einzelbestände automatisch in den Mandanten „Mein Garten“.
 
 ## Optionale Erkennung
 
@@ -27,11 +29,11 @@ sudo apt install tesseract-ocr tesseract-ocr-deu
 
 Die App dreht Handyfotos vor dem Lesen und übernimmt Vorschläge erst nach Bestätigung.
 
-Für „Mit KI auslesen“ unter Einstellungen den Schlüssel für Claude, OpenAI oder OpenRouter hinterlegen und den aktiven Anbieter wählen. Alternativ gelten `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` und `OPENROUTER_API_KEY`. Die alte Datei `.env/claude-key.txt` bleibt für Claude möglich. Ohne Schlüssel funktioniert die manuelle Erfassung.
+Für „Mit KI auslesen“ hinterlegt der Mandanten-Administrator unter Einstellungen den Schlüssel für Claude, OpenAI oder OpenRouter und wählt den aktiven Anbieter. Die Zugänge gelten nur für den aktuellen Mandanten. Alternativ gelten `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` und `OPENROUTER_API_KEY`. Die alte Datei `.env/claude-key.txt` bleibt für Claude möglich. Ohne Schlüssel funktioniert die manuelle Erfassung.
 
 ## API
 
-Unter API-Token einen Token erzeugen. Die API erwartet `Authorization: Bearer <token>`.
+Unter API-Token einen Token erzeugen. Der Token gilt nur für den gewählten Mandanten. Die API erwartet `Authorization: Bearer <token>`.
 
 - `GET /api/v1/saatgut` listet den Bestand, optional mit `?suche=`
 - `POST /api/v1/saatgut` legt einen Eintrag an
@@ -41,7 +43,7 @@ Unter API-Token einen Token erzeugen. Die API erwartet `Authorization: Bearer <t
 
 ## Schutz
 
-Nach dem ersten Administrator ist die Oberfläche nur nach Anmeldung erreichbar. Passwörter und API-Token werden nur als Hash gespeichert. KI-Schlüssel liegen verschlüsselt unter `data/`. `SECRET_KEY` kann gesetzt werden, sonst erzeugt die App einen lokalen Schlüssel unter `data/`. Derselbe Schlüssel entschlüsselt die gespeicherten KI-Zugänge.
+Nach dem ersten Administrator ist die Oberfläche nur nach Anmeldung erreichbar. Passwörter, API-Token und Einladungslinks werden nur als Hash gespeichert. KI-Schlüssel liegen verschlüsselt je Mandant unter `data/mandanten/`. `SECRET_KEY` kann gesetzt werden, sonst erzeugt die App einen lokalen Schlüssel unter `data/`. Derselbe Schlüssel entschlüsselt die gespeicherten KI-Zugänge.
 
 Die Sitzungscookies sind `HttpOnly` und `SameSite=Lax`. Bei HTTPS setzt die App zusätzlich `Secure`. Hinter Caddy erkennt sie HTTPS über `X-Forwarded-Proto`. Lokal unter `http://127.0.0.1` bleibt `Secure` aus, damit die Anmeldung im Browser funktioniert. Mit `SESSION_COOKIE_SECURE=1` oder `SESSION_COOKIE_SECURE=0` lässt sich das Flag erzwingen.
 

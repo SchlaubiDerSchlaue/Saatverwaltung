@@ -6,6 +6,23 @@
     });
   });
 
+  document.querySelectorAll("[data-kopieren]").forEach(function (button) {
+    button.addEventListener("click", function () {
+      var feld = document.getElementById(button.getAttribute("data-kopieren"));
+      if (!feld) return;
+      feld.select();
+      var fertig = function () {
+        button.textContent = "Kopiert";
+        window.setTimeout(function () { button.textContent = "Kopieren"; }, 1600);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(feld.value).then(fertig).catch(fertig);
+      } else {
+        fertig();
+      }
+    });
+  });
+
   document.querySelectorAll("[data-datei]").forEach(function (input) {
     input.addEventListener("change", function () {
       var label = document.querySelector("[data-datei-name='" + input.id + "']");
