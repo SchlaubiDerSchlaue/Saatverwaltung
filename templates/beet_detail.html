@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_beet_icon.html" import beet_icon %}
+{% from "_foto_wahl.html" import foto_wahl %}
 {% block title %}{{ beet.name }} – Saatverwaltung{% endblock %}
 
 {% macro pflanzung_zeile(p) %}
@@ -112,7 +113,7 @@
         <form method="post" action="{{ url_for('beet_foto_hochladen', id_=beet.id) }}" enctype="multipart/form-data">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <input type="hidden" name="saison_ansicht" value="{{ saison }}">
-          <input type="file" name="foto" class="form-control mb-2" accept="image/jpeg,image/png,image/webp" capture="environment" required aria-label="Beetfoto auswählen">
+          {{ foto_wahl("beet_foto", name="foto", required=true, aria_label="Beetfoto auswählen", extra_class="mb-2") }}
           <button type="submit" class="btn btn-sm btn-success">{{ "Ersetzen" if beet.foto else "Hochladen" }}</button>
         </form>
       </div>

@@ -688,6 +688,45 @@ a:hover { color: var(--gruen-tief); }
   background: #fff;
 }
 
+.foto-wahl {
+  position: relative;
+}
+
+.foto-wahl-aktionen {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.foto-wahl-aktionen[hidden] {
+  display: none !important;
+}
+
+.foto-wahl-bereit .foto-wahl-datei {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.foto-wahl-quelle {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.foto-wahl-name {
+  flex-basis: 100%;
+}
+
 .auth-wrap {
   min-height: calc(100vh - 10rem);
   display: grid;
