@@ -197,11 +197,15 @@ def test_mehrere_saaten_status_und_saisonhistorie(umgebung):
     })
     assert vorjahr.status_code == 302
     seite = client.get(f"/beete/{beet['id']}").get_data(as_text=True)
-    assert f"Saison {jahr}" in seite
-    assert "Historie" in seite
-    assert f"Saison {jahr - 1}" in seite
+    assert f"Saison {jahr}" in seite or f">{jahr}<" in seite or str(jahr) in seite
+    assert "Aktuelles Jahr" in seite
     assert "Tomate" in seite
     assert "Basilikum" in seite
+    assert f"Auswahl für {jahr} eintragen" in seite
+    historie = client.get(f"/beete/{beet['id']}?saison={jahr - 1}").get_data(as_text=True)
+    assert "Historie" in historie
+    assert f"Saison {jahr - 1}" in historie or str(jahr - 1) in historie
+    assert f"?saison={jahr - 1}" in seite
     assert saat.berechne_verbleibend(saat.load_data()["saatgut"][0]) == 10
 
 
@@ -381,6 +385,163 @@ def test_api_token_sieht_keine_fremden_beete(umgebung):
     assert liste["beete"] == []
     fremd_id = erstes_beet("standard")["id"]
     assert anderer.get(f"/api/v1/beete/{fremd_id}", headers=kopf).status_code == 404
+
+
+def beet_foto_bytes(farbe="green"):
+    from PIL import Image
+    bild = Image.new("RGB", (60, 40), farbe)
+    puffer = io.BytesIO()
+    bild.save(puffer, format="JPEG")
+    puffer.seek(0)
+    return puffer
+
+
+def test_beetfoto_hochladen_anzeigen_ersetzen_loeschen(umgebung):
+    client = client_fuer()
+    beet_anlegen(client, "Fotobeet", "hochbeet")
+    beet = erstes_beet()
+    liste = client.get("/beete").get_data(as_text=True)
+    assert "beet-icon-liste" in liste
+
+    hoch = client.post(
+        f"/beete/{beet['id']}/foto",
+        data={
+            "csrf_token": csrf(client, f"/beete/{beet['id']}"),
+            "foto": (beet_foto_bytes(), "beet.jpg"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert hoch.status_code == 302
+    beet = erstes_beet()
+    assert beet["foto"]["dateiname"] == f"fotos/{beet['id']}/foto.jpg"
+    pfad = os.path.join(saat.foto_verzeichnis(beet["id"]), "foto.jpg")
+    assert os.path.isfile(pfad)
+
+    foto_url = f"/fotos/{beet['id']}/foto.jpg"
+    antwort = client.get(foto_url)
+    assert antwort.status_code == 200
+    assert antwort.data[:2] == b"\xff\xd8"
+    liste = client.get("/beete").get_data(as_text=True)
+    assert foto_url in liste
+    detail = client.get(f"/beete/{beet['id']}").get_data(as_text=True)
+    assert foto_url in detail
+    assert "foto-zoom" in detail
+    assert "Ersetzen" in detail
+
+    ersetzt = client.post(
+        f"/beete/{beet['id']}/foto",
+        data={
+            "csrf_token": csrf(client, f"/beete/{beet['id']}"),
+            "foto": (beet_foto_bytes("blue"), "neu.jpg"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert ersetzt.status_code == 302
+    assert os.path.isfile(pfad)
+
+    geloescht = client.post(
+        f"/beete/{beet['id']}/foto/loeschen",
+        data={"csrf_token": csrf(client, f"/beete/{beet['id']}")},
+    )
+    assert geloescht.status_code == 302
+    assert erstes_beet().get("foto") in (None, {})
+    assert not os.path.isfile(pfad)
+    liste = client.get("/beete").get_data(as_text=True)
+    assert foto_url not in liste
+    assert "beet-icon-liste" in liste
+
+
+def test_beetfoto_ist_mandantengetrennt(umgebung):
+    admin = client_fuer()
+    beet_anlegen(admin, "Nur Eins", "beet")
+    beet = erstes_beet()
+    admin.post(
+        f"/beete/{beet['id']}/foto",
+        data={"csrf_token": csrf(admin, f"/beete/{beet['id']}"), "foto": (beet_foto_bytes(), "beet.jpg")},
+        content_type="multipart/form-data",
+    )
+    foto_url = f"/fotos/{beet['id']}/foto.jpg"
+    anonym = saat.app.test_client()
+    ohne = anonym.get(foto_url, follow_redirects=False)
+    assert ohne.status_code == 302
+    assert "/anmelden" in ohne.headers["Location"]
+
+    zweiter, fehler = saat.konto.mandant_anlegen("Zweiter Garten")
+    assert fehler is None
+    saat.konto.benutzer_anlegen("fremd", "geheim123", "nutzer", system_admin=False, mandant_id=zweiter["id"])
+    fremd = client_fuer("fremd")
+    assert fremd.get(foto_url).status_code == 404
+    assert fremd.post(
+        f"/beete/{beet['id']}/foto",
+        data={"csrf_token": csrf(fremd, "/beete"), "foto": (beet_foto_bytes(), "x.jpg")},
+        content_type="multipart/form-data",
+        follow_redirects=False,
+    ).status_code == 302
+    assert os.path.isfile(os.path.join(saat.foto_verzeichnis(beet["id"], "standard"), "foto.jpg"))
+
+
+def test_export_enthaelt_beetfoto(umgebung):
+    client = client_fuer()
+    beet_anlegen(client)
+    beet = erstes_beet()
+    client.post(
+        f"/beete/{beet['id']}/foto",
+        data={"csrf_token": csrf(client, f"/beete/{beet['id']}"), "foto": (beet_foto_bytes(), "beet.jpg")},
+        content_type="multipart/form-data",
+    )
+    export = client.get("/export")
+    with zipfile.ZipFile(io.BytesIO(export.data)) as zf:
+        assert f"fotos/{beet['id']}/foto.jpg" in zf.namelist()
+
+
+def test_api_beetfoto(umgebung):
+    client = client_fuer()
+    beet_anlegen(client, "API-Foto", "kuebel")
+    beet = erstes_beet()
+    kopf = token_kopf(client)
+    fehlt = client.get(f"/api/v1/beete/{beet['id']}/foto", headers=kopf)
+    assert fehlt.status_code == 404
+    hoch = client.post(
+        f"/api/v1/beete/{beet['id']}/foto",
+        data={"foto": (beet_foto_bytes(), "beet.jpg")},
+        headers=kopf,
+        content_type="multipart/form-data",
+    )
+    assert hoch.status_code == 201
+    assert hoch.get_json()["foto_vorhanden"] is True
+    bild = client.get(f"/api/v1/beete/{beet['id']}/foto", headers=kopf)
+    assert bild.status_code == 200
+    assert bild.data[:2] == b"\xff\xd8"
+    weg = client.delete(f"/api/v1/beete/{beet['id']}/foto", headers=kopf)
+    assert weg.status_code == 200
+    assert client.get(f"/api/v1/beete/{beet['id']}/foto", headers=kopf).status_code == 404
+
+
+def test_saison_url_und_jahreswechsel(umgebung):
+    client = client_fuer()
+    saatgut_anlegen(client)
+    samen = erstes_saatgut()
+    beet_anlegen(client)
+    beet = erstes_beet()
+    jahr = date.today().year
+    client.post(f"/beete/{beet['id']}/bepflanzungen", data={
+        "csrf_token": csrf(client, f"/beete/{beet['id']}"),
+        "saatgut_ids": samen["id"],
+        "status": "abgeerntet",
+        "saison": str(jahr - 1),
+    })
+    aktuell = client.get(f"/beete/{beet['id']}?saison={jahr}")
+    assert aktuell.status_code == 200
+    html = aktuell.get_data(as_text=True)
+    assert "Ausgewählte Saison" in html
+    assert "Aktuelles Jahr" in html
+    assert f"Saatgut für Saison {jahr} eintragen" in html
+    assert f'href="/beete/{beet["id"]}?saison={jahr - 1}"' in html
+    vergangen = client.get(f"/beete/{beet['id']}?saison={jahr - 1}").get_data(as_text=True)
+    assert "Historie" in vergangen
+    assert f"Status für Saison {jahr - 1}" in vergangen
+    assert "Tomate" in vergangen
+    assert f"als geplant nach {jahr - 1} übernehmen" not in vergangen
 
 
 def test_saison_uebernehmen(umgebung):

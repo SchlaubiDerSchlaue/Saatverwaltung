@@ -505,7 +505,7 @@ def bild_oeffnen(quelle) -> Image.Image:
 
 
 def speichere_upload(datei, id_: str, seite: str) -> str:
-    if seite not in ("vorne", "hinten"):
+    if seite not in ("vorne", "hinten", "foto"):
         raise ValueError("Ungültige Seite.")
     if not datei or not datei.filename:
         raise ValueError("Keine Datei ausgewählt.")
@@ -2181,23 +2181,59 @@ def _beet_seite(beet: dict, saison: int | None = None):
     karte = _saatgut_karte()
     angereichert = beete.beet_anreichern(beet, karte)
     jahr = saison if saison is not None else beete.aktuelle_saison()
+    aktuelle_saison = beete.aktuelle_saison()
     aktuelle = beete.pflanzungen_nach_saison(angereichert["bepflanzungen"], jahr)
-    historie = beete.historie_gruppen(angereichert["bepflanzungen"], jahr)
-    quelle = None
-    vorher = [eintrag[0] for eintrag in historie if eintrag[0] < jahr]
-    if vorher:
-        quelle = vorher[0]
+    jahre = beete.saison_jahre(angereichert["bepflanzungen"], aktuelle_saison, jahr)
+    quelle = beete.vorherige_saison_mit_pflanzung(angereichert["bepflanzungen"], jahr)
     saatgut = sorted(load_data()["saatgut"], key=lambda e: (e.get("name") or "").lower())
+    if jahr < aktuelle_saison:
+        saison_art = "historie"
+    elif jahr > aktuelle_saison:
+        saison_art = "zukunft"
+    else:
+        saison_art = "aktuell"
     return render_template(
         "beet_detail.html",
         beet=angereichert,
         saison=jahr,
         aktuelle_pflanzungen=aktuelle,
-        historie=historie,
+        saison_jahre=jahre,
         historie_quelle=quelle,
         saatgut=saatgut,
-        aktuelle_saison=beete.aktuelle_saison(),
+        aktuelle_saison=aktuelle_saison,
+        saison_art=saison_art,
+        vorherige_saison=jahr - 1 if jahr > beete.SAISON_MIN else None,
+        naechste_saison=jahr + 1 if jahr < beete.SAISON_MAX else None,
     )
+
+
+def _beet_foto_pfad(beet: dict) -> str | None:
+    foto = beet.get("foto") or {}
+    dateiname = os.path.basename(str(foto.get("dateiname") or ""))
+    if not dateiname:
+        return None
+    try:
+        pfad = os.path.join(foto_verzeichnis(beet["id"]), dateiname)
+    except (ValueError, KeyError):
+        return None
+    return pfad if os.path.isfile(pfad) else None
+
+
+def _beet_foto_speichern(beet: dict, datei) -> None:
+    rel_pfad = speichere_upload(datei, beet["id"], "foto")
+    beet["foto"] = {
+        "dateiname": rel_pfad,
+        "hochgeladen_am": datetime.now().isoformat(timespec="seconds"),
+    }
+    beet["geaendert_am"] = beet["foto"]["hochgeladen_am"]
+
+
+def _beet_foto_entfernen(beet: dict) -> None:
+    pfad = _beet_foto_pfad(beet)
+    if pfad:
+        os.remove(pfad)
+    beet["foto"] = None
+    beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
 
 
 def _saison_aus_anfrage(wert, standard=None):
@@ -2260,6 +2296,7 @@ def beet_neu():
                 **felder,
                 "erstellt_am": jetzt,
                 "geaendert_am": jetzt,
+                "foto": None,
                 "bepflanzungen": [],
             }
             data["beete"].append(eintrag)
@@ -2325,6 +2362,7 @@ def beet_loeschen(id_):
             return redirect(url_for("beete_liste"))
         data["beete"] = [b for b in data["beete"] if b.get("id") != id_]
         beete.save_beete(data)
+        loesche_foto_ordner(id_)
     flash(f'"{beet["name"]}" wurde gelöscht. Das Saatgut bleibt erhalten.', "success")
     return redirect(url_for("beete_liste"))
 
@@ -2333,6 +2371,51 @@ def _redirect_beet(id_, saison=None):
     if saison:
         return redirect(url_for("beet_detail", id_=id_, saison=saison))
     return redirect(url_for("beet_detail", id_=id_))
+
+
+@app.route("/beete/<id_>/foto", methods=["POST"])
+@login_erforderlich
+def beet_foto_hochladen(id_):
+    if not ist_uuid(id_):
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    sicht = request.form.get("saison_ansicht")
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        try:
+            _beet_foto_speichern(beet, request.files.get("foto"))
+        except ValueError as exc:
+            flash(str(exc), "danger")
+            return _redirect_beet(id_, sicht)
+        beete.save_beete(data)
+    flash("Das Beetfoto wurde gespeichert.", "success")
+    return _redirect_beet(id_, sicht)
+
+
+@app.route("/beete/<id_>/foto/loeschen", methods=["POST"])
+@login_erforderlich
+def beet_foto_loeschen(id_):
+    if not ist_uuid(id_):
+        flash("Beet nicht gefunden.", "danger")
+        return redirect(url_for("beete_liste"))
+    sicht = request.form.get("saison_ansicht")
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            flash("Beet nicht gefunden.", "danger")
+            return redirect(url_for("beete_liste"))
+        if not beet.get("foto"):
+            flash("Foto nicht gefunden.", "danger")
+            return _redirect_beet(id_, sicht)
+        _beet_foto_entfernen(beet)
+        beete.save_beete(data)
+    flash("Das Beetfoto wurde gelöscht.", "success")
+    return _redirect_beet(id_, sicht)
 
 
 @app.route("/beete/<id_>/bepflanzungen", methods=["POST"])
@@ -2535,6 +2618,17 @@ def exportieren():
                 pfad = os.path.join(ordner, filename)
                 if os.path.isfile(pfad):
                     zf.write(pfad, f"fotos/{eintrag['id']}/{filename}")
+        for beet in beet_daten.get("beete", []):
+            try:
+                ordner = foto_verzeichnis(beet["id"])
+            except (ValueError, KeyError):
+                continue
+            if not os.path.isdir(ordner):
+                continue
+            for filename in os.listdir(ordner):
+                pfad = os.path.join(ordner, filename)
+                if os.path.isfile(pfad):
+                    zf.write(pfad, f"fotos/{beet['id']}/{filename}")
     puffer.seek(0)
     name = f"saatverwaltung-{date.today().isoformat()}.zip"
     return send_file(puffer, as_attachment=True, download_name=name, mimetype="application/zip")
@@ -2620,6 +2714,9 @@ def api_index():
             "POST /api/v1/beete/<id>/bepflanzungen",
             "PATCH /api/v1/beete/<id>/bepflanzungen/<pflanzung_id>",
             "DELETE /api/v1/beete/<id>/bepflanzungen/<pflanzung_id>",
+            "GET /api/v1/beete/<id>/foto",
+            "POST /api/v1/beete/<id>/foto",
+            "DELETE /api/v1/beete/<id>/foto",
             "GET /api/v1/ki",
         ],
     })
@@ -2734,7 +2831,11 @@ def api_verbrauch(id_):
 
 
 def _api_beet(beet: dict) -> dict:
-    return beete.beet_anreichern(beet, _saatgut_karte())
+    angereichert = beete.beet_anreichern(beet, _saatgut_karte())
+    foto = angereichert.get("foto") if isinstance(angereichert.get("foto"), dict) else None
+    angereichert["foto"] = foto
+    angereichert["foto_vorhanden"] = bool(foto and foto.get("dateiname"))
+    return angereichert
 
 
 def _api_pflanzung_felder(payload: dict, bestehend: dict | None = None) -> tuple[dict | None, str | None]:
@@ -2804,6 +2905,7 @@ def api_beet(id_):
         if request.method == "DELETE":
             data["beete"] = [b for b in data["beete"] if b.get("id") != id_]
             beete.save_beete(data)
+            loesche_foto_ordner(id_)
             return jsonify({"ok": True})
         payload = request.get_json(silent=True) or {}
         zusammen = {
@@ -2820,6 +2922,37 @@ def api_beet(id_):
         beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
         beete.save_beete(data)
         return jsonify(_api_beet(beet))
+
+
+@app.route("/api/v1/beete/<id_>/foto", methods=["GET", "POST", "DELETE"])
+def api_beet_foto(id_):
+    if not ist_uuid(id_):
+        return jsonify({"error": "Beet nicht gefunden."}), 404
+    if request.method == "GET":
+        beet = beete.finde_beet(beete.load_beete(), id_)
+        if beet is None:
+            return jsonify({"error": "Beet nicht gefunden."}), 404
+        pfad = _beet_foto_pfad(beet)
+        if not pfad:
+            return jsonify({"error": "Foto nicht gefunden."}), 404
+        return send_file(pfad, mimetype="image/jpeg")
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return jsonify({"error": "Beet nicht gefunden."}), 404
+        if request.method == "DELETE":
+            if not beet.get("foto"):
+                return jsonify({"error": "Foto nicht gefunden."}), 404
+            _beet_foto_entfernen(beet)
+            beete.save_beete(data)
+            return jsonify({"ok": True})
+        try:
+            _beet_foto_speichern(beet, request.files.get("foto"))
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        beete.save_beete(data)
+        return jsonify(_api_beet(beet)), 201
 
 
 @app.route("/api/v1/beete/<id_>/bepflanzungen", methods=["POST"])
