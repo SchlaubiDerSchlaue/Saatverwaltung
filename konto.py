@@ -715,7 +715,7 @@ def modell_lesen(anbieter: str, mandant_id: str | None = None) -> str:
 
 
 def ki_zugang(mandant_id: str | None = None) -> dict:
-    """Aktiver Anbieter für die App und für eine spätere MCP-Anbindung."""
+    """Aktiver Anbieter für die App. MCP nutzt dieselben Mandanten-Token wie die API."""
     data = lade_einstellungen(mandant_id)
     anbieter = data.get("anbieter", "anthropic")
     return {

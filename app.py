@@ -31,6 +31,7 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 
 import beete
 import konto
+import mcp_server
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -1186,12 +1187,20 @@ OEFFENTLICHE_ENDPUNKTE = {"anmelden", "einrichten", "einladung_seite", "static"}
 def vor_jeder_anfrage():
     if request.endpoint == "static":
         return None
-    if request.path.startswith("/api/"):
+    if request.path.startswith("/api/") or request.path == "/mcp":
+        if request.path == "/mcp":
+            origin_fehler = mcp_server.origin_pruefen()
+            if origin_fehler:
+                return origin_fehler
         if not konto.hat_benutzer():
             return jsonify({"error": "Zuerst einen Administrator anlegen."}), 503
         benutzer, token = konto.token_und_benutzer(_bearer_token())
         if not benutzer or not token:
-            return jsonify({"error": "API-Token fehlt oder ist ungültig."}), 401
+            antwort = jsonify({"error": "API-Token fehlt oder ist ungültig."})
+            antwort.status_code = 401
+            if request.path == "/mcp":
+                antwort.headers["WWW-Authenticate"] = 'Bearer realm="Saatverwaltung"'
+            return antwort
         request.api_benutzer = benutzer
         request.api_mandant_id = token.get("mandant_id")
         return None
@@ -2691,7 +2700,320 @@ def _api_eintrag(eintrag: dict) -> dict:
 
 
 def _als_formular(payload: dict) -> dict:
+    if not isinstance(payload, dict):
+        payload = {}
     return {str(k): "" if v is None else str(v) for k, v in payload.items()}
+
+
+def saatgut_suchen(suche: str = "") -> list:
+    suche = (suche or "").strip().lower()
+    eintraege = load_data()["saatgut"]
+    if suche:
+        eintraege = [
+            e for e in eintraege
+            if suche in e.get("name", "").lower()
+            or suche in e.get("sorte", "").lower()
+            or suche in e.get("herkunft", "").lower()
+            or suche in e.get("notizen", "").lower()
+        ]
+    return [_api_eintrag(e) for e in eintraege]
+
+
+def saatgut_eintrag_lesen(id_: str) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Saatgut nicht gefunden.", 404
+    eintrag = find_by_id(load_data()["saatgut"], id_)
+    if eintrag is None:
+        return None, "Saatgut nicht gefunden.", 404
+    return _api_eintrag(eintrag), None, 200
+
+
+def saatgut_eintrag_anlegen(payload: dict) -> tuple[dict | None, str | None, int]:
+    felder, fehler = pruefe_stammdaten(_als_formular(payload))
+    if fehler:
+        return None, fehler, 400
+    jetzt = datetime.now().isoformat(timespec="seconds")
+    with daten_sperre():
+        data = load_data()
+        eintrag = {
+            "id": str(uuid.uuid4()),
+            **felder,
+            "erstellt_am": jetzt,
+            "geaendert_am": jetzt,
+            "verbrauch": [],
+            "fotos": [],
+        }
+        data["saatgut"].append(eintrag)
+        save_data(data)
+    return _api_eintrag(eintrag), None, 201
+
+
+def saatgut_eintrag_aktualisieren(id_: str, payload: dict) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Saatgut nicht gefunden.", 404
+    if not isinstance(payload, dict):
+        payload = {}
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            return None, "Saatgut nicht gefunden.", 404
+        zusammen = {
+            "name": payload.get("name", eintrag.get("name", "")),
+            "sorte": payload.get("sorte", eintrag.get("sorte", "")),
+            "menge": payload.get("menge", eintrag.get("menge", "")),
+            "einheit": payload.get("einheit", eintrag.get("einheit", "")),
+            "ablaufdatum": payload.get("ablaufdatum", eintrag.get("ablaufdatum") or ""),
+            "herkunft": payload.get("herkunft", eintrag.get("herkunft", "")),
+            "notizen": payload.get("notizen", eintrag.get("notizen", "")),
+        }
+        felder, fehler = pruefe_stammdaten(_als_formular(zusammen))
+        if fehler:
+            return None, fehler, 400
+        verbraucht = sum(float(v.get("menge", 0)) for v in eintrag.get("verbrauch", []))
+        if felder["menge"] + 1e-9 < verbraucht:
+            return None, "Die Menge darf nicht unter dem schon gebuchten Verbrauch liegen.", 400
+        eintrag.update(felder)
+        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        save_data(data)
+        return _api_eintrag(eintrag), None, 200
+
+
+def saatgut_eintrag_loeschen(id_: str) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Saatgut nicht gefunden.", 404
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            return None, "Saatgut nicht gefunden.", 404
+        data["saatgut"] = [e for e in data["saatgut"] if e["id"] != id_]
+        save_data(data)
+        loesche_foto_ordner(id_)
+    return {"ok": True}, None, 200
+
+
+def saatgut_verbrauch_buchen(id_: str, payload: dict) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Saatgut nicht gefunden.", 404
+    if not isinstance(payload, dict):
+        payload = {}
+    datum = str(payload.get("datum", "")).strip()
+    zweck = str(payload.get("zweck", "")).strip()
+    try:
+        menge = parse_menge(str(payload.get("menge", "")))
+        datetime.strptime(datum, "%Y-%m-%d")
+    except ValueError:
+        return None, "Datum und Menge müssen gültig sein.", 400
+    if menge <= 0:
+        return None, "Menge muss größer als 0 sein.", 400
+    with daten_sperre():
+        data = load_data()
+        eintrag = find_by_id(data["saatgut"], id_)
+        if eintrag is None:
+            return None, "Saatgut nicht gefunden.", 404
+        verbleibend = berechne_verbleibend(eintrag)
+        if menge > verbleibend + 1e-9:
+            return None, "Menge überschreitet die verbleibende Menge.", 400
+        eintrag.setdefault("verbrauch", []).append({
+            "id": str(uuid.uuid4()),
+            "datum": datum,
+            "menge": menge,
+            "zweck": zweck,
+        })
+        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        save_data(data)
+        return _api_eintrag(eintrag), None, 200
+
+
+def _api_beet(beet: dict) -> dict:
+    angereichert = beete.beet_anreichern(beet, _saatgut_karte())
+    foto = angereichert.get("foto") if isinstance(angereichert.get("foto"), dict) else None
+    angereichert["foto"] = foto
+    angereichert["foto_vorhanden"] = bool(foto and foto.get("dateiname"))
+    return angereichert
+
+
+def _api_pflanzung_felder(payload: dict, bestehend: dict | None = None) -> tuple[dict | None, str | None]:
+    bestehend = bestehend or {}
+    if not isinstance(payload, dict):
+        payload = {}
+    status, fehler = beete.pruefe_status(payload.get("status", bestehend.get("status", "geplant")))
+    if fehler:
+        return None, fehler
+    saison, fehler = beete.parse_saison(payload.get("saison", bestehend.get("saison")))
+    if fehler:
+        return None, fehler
+    datum, fehler = beete.parse_datum(payload.get("datum", bestehend.get("datum", "")))
+    if fehler:
+        return None, fehler
+    notizen = str(payload.get("notizen", bestehend.get("notizen", "")) or "").strip()
+    if len(notizen) > beete.NOTIZ_MAX:
+        return None, "Die Notiz ist zu lang."
+    return {"status": status, "saison": saison, "datum": datum, "notizen": notizen}, None
+
+
+def beete_suchen(suche: str = "") -> list:
+    suche = (suche or "").strip().lower()
+    liste = [_api_beet(b) for b in beete.load_beete()["beete"]]
+    if suche:
+        liste = [
+            b for b in liste
+            if suche in (b.get("name") or "").lower()
+            or suche in (b.get("standort") or "").lower()
+            or suche in (b.get("notizen") or "").lower()
+            or suche in (b.get("typ_name") or "").lower()
+        ]
+    return liste
+
+
+def beet_anlegen(payload: dict) -> tuple[dict | None, str | None, int]:
+    felder, fehler = beete.pruefe_beet(payload if isinstance(payload, dict) else {})
+    if fehler:
+        return None, fehler, 400
+    jetzt = datetime.now().isoformat(timespec="seconds")
+    with beete_sperre():
+        data = beete.load_beete()
+        eintrag = {
+            "id": str(uuid.uuid4()),
+            **felder,
+            "erstellt_am": jetzt,
+            "geaendert_am": jetzt,
+            "bepflanzungen": [],
+        }
+        data["beete"].append(eintrag)
+        beete.save_beete(data)
+    return _api_beet(eintrag), None, 201
+
+
+def beet_lesen(id_: str) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Beet nicht gefunden.", 404
+    beet = beete.finde_beet(beete.load_beete(), id_)
+    if beet is None:
+        return None, "Beet nicht gefunden.", 404
+    return _api_beet(beet), None, 200
+
+
+def beet_aktualisieren(id_: str, payload: dict) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Beet nicht gefunden.", 404
+    if not isinstance(payload, dict):
+        payload = {}
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return None, "Beet nicht gefunden.", 404
+        zusammen = {
+            "name": payload.get("name", beet.get("name", "")),
+            "typ": payload.get("typ", beet.get("typ", "")),
+            "groesse": payload.get("groesse", beet.get("groesse", "")),
+            "standort": payload.get("standort", beet.get("standort", "")),
+            "notizen": payload.get("notizen", beet.get("notizen", "")),
+        }
+        felder, fehler = beete.pruefe_beet(zusammen)
+        if fehler:
+            return None, fehler, 400
+        beet.update(felder)
+        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beete.save_beete(data)
+        return _api_beet(beet), None, 200
+
+
+def beet_loeschen(id_: str) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Beet nicht gefunden.", 404
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return None, "Beet nicht gefunden.", 404
+        data["beete"] = [b for b in data["beete"] if b.get("id") != id_]
+        beete.save_beete(data)
+        loesche_foto_ordner(id_)
+    return {"ok": True}, None, 200
+
+
+def bepflanzungen_anlegen(id_: str, payload: dict) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_):
+        return None, "Beet nicht gefunden.", 404
+    if not isinstance(payload, dict):
+        payload = {}
+    felder, fehler = _api_pflanzung_felder(payload)
+    if fehler:
+        return None, fehler, 400
+    ids = beete.saatgut_ids_aus(payload)
+    if not ids:
+        return None, "Bitte mindestens ein Saatgut auswählen.", 400
+    karte = _saatgut_karte()
+    if any(kennung not in karte for kennung in ids):
+        return None, "Mindestens ein gewähltes Saatgut wurde nicht gefunden.", 400
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return None, "Beet nicht gefunden.", 404
+        angelegt = []
+        for kennung in ids:
+            pflanzung = beete.neue_pflanzung(
+                karte[kennung], felder["status"], felder["saison"], felder["datum"], felder["notizen"]
+            )
+            beet.setdefault("bepflanzungen", []).append(pflanzung)
+            angelegt.append(pflanzung)
+        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beete.save_beete(data)
+        antwort = _api_beet(beet)
+    antwort["angelegt"] = [beete.pflanzung_anreichern(p, karte) for p in angelegt]
+    return antwort, None, 201
+
+
+def bepflanzung_aendern(id_: str, pflanzung_id: str, payload: dict) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_) or not ist_uuid(pflanzung_id):
+        return None, "Bepflanzung nicht gefunden.", 404
+    if not isinstance(payload, dict):
+        payload = {}
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return None, "Beet nicht gefunden.", 404
+        pflanzung = beete.finde_pflanzung(beet, pflanzung_id)
+        if pflanzung is None:
+            return None, "Bepflanzung nicht gefunden.", 404
+        felder, fehler = _api_pflanzung_felder(payload, pflanzung)
+        if fehler:
+            return None, fehler, 400
+        if felder["status"] != pflanzung.get("status") and "datum" not in payload and not pflanzung.get("datum"):
+            felder["datum"] = date.today().isoformat()
+        pflanzung.update(felder)
+        pflanzung["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beet["geaendert_am"] = pflanzung["geaendert_am"]
+        beete.save_beete(data)
+        return _api_beet(beet), None, 200
+
+
+def bepflanzung_loeschen(id_: str, pflanzung_id: str) -> tuple[dict | None, str | None, int]:
+    if not ist_uuid(id_) or not ist_uuid(pflanzung_id):
+        return None, "Bepflanzung nicht gefunden.", 404
+    with beete_sperre():
+        data = beete.load_beete()
+        beet = beete.finde_beet(data, id_)
+        if beet is None:
+            return None, "Beet nicht gefunden.", 404
+        pflanzung = beete.finde_pflanzung(beet, pflanzung_id)
+        if pflanzung is None:
+            return None, "Bepflanzung nicht gefunden.", 404
+        beet["bepflanzungen"] = [p for p in beet.get("bepflanzungen") or [] if p.get("id") != pflanzung_id]
+        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
+        beete.save_beete(data)
+    return {"ok": True}, None, 200
+
+
+def _api_ergebnis(daten, fehler, status):
+    if fehler:
+        return jsonify({"error": fehler}), status
+    return jsonify(daten), status
 
 
 @app.route("/api/v1")
@@ -2699,6 +3021,7 @@ def api_index():
     return jsonify({
         "name": "Saatverwaltung",
         "hinweis": "Authorization: Bearer <token>",
+        "mcp": "/mcp",
         "endpunkte": [
             "GET /api/v1/saatgut",
             "POST /api/v1/saatgut",
@@ -2718,6 +3041,7 @@ def api_index():
             "POST /api/v1/beete/<id>/foto",
             "DELETE /api/v1/beete/<id>/foto",
             "GET /api/v1/ki",
+            "POST /mcp",
         ],
     })
 
@@ -2725,203 +3049,39 @@ def api_index():
 @app.route("/api/v1/saatgut", methods=["GET", "POST"])
 def api_saatgut():
     if request.method == "GET":
-        suche = request.args.get("suche", "").strip().lower()
-        eintraege = load_data()["saatgut"]
-        if suche:
-            eintraege = [
-                e for e in eintraege
-                if suche in e.get("name", "").lower()
-                or suche in e.get("sorte", "").lower()
-                or suche in e.get("herkunft", "").lower()
-                or suche in e.get("notizen", "").lower()
-            ]
-        return jsonify({"saatgut": [_api_eintrag(e) for e in eintraege]})
-    payload = request.get_json(silent=True) or {}
-    felder, fehler = pruefe_stammdaten(_als_formular(payload))
-    if fehler:
-        return jsonify({"error": fehler}), 400
-    jetzt = datetime.now().isoformat(timespec="seconds")
-    with daten_sperre():
-        data = load_data()
-        eintrag = {
-            "id": str(uuid.uuid4()),
-            **felder,
-            "erstellt_am": jetzt,
-            "geaendert_am": jetzt,
-            "verbrauch": [],
-            "fotos": [],
-        }
-        data["saatgut"].append(eintrag)
-        save_data(data)
-    return jsonify(_api_eintrag(eintrag)), 201
+        return jsonify({"saatgut": saatgut_suchen(request.args.get("suche", ""))})
+    daten, fehler, status = saatgut_eintrag_anlegen(request.get_json(silent=True) or {})
+    return _api_ergebnis(daten, fehler, status)
 
 
 @app.route("/api/v1/saatgut/<id_>", methods=["GET", "PATCH", "DELETE"])
 def api_saatgut_eintrag(id_):
-    if not ist_uuid(id_):
-        return jsonify({"error": "Saatgut nicht gefunden."}), 404
     if request.method == "GET":
-        eintrag = find_by_id(load_data()["saatgut"], id_)
-        if eintrag is None:
-            return jsonify({"error": "Saatgut nicht gefunden."}), 404
-        return jsonify(_api_eintrag(eintrag))
-    with daten_sperre():
-        data = load_data()
-        eintrag = find_by_id(data["saatgut"], id_)
-        if eintrag is None:
-            return jsonify({"error": "Saatgut nicht gefunden."}), 404
-        if request.method == "DELETE":
-            data["saatgut"] = [e for e in data["saatgut"] if e["id"] != id_]
-            save_data(data)
-            loesche_foto_ordner(id_)
-            return jsonify({"ok": True})
-        payload = request.get_json(silent=True) or {}
-        zusammen = {
-            "name": payload.get("name", eintrag.get("name", "")),
-            "sorte": payload.get("sorte", eintrag.get("sorte", "")),
-            "menge": payload.get("menge", eintrag.get("menge", "")),
-            "einheit": payload.get("einheit", eintrag.get("einheit", "")),
-            "ablaufdatum": payload.get("ablaufdatum", eintrag.get("ablaufdatum") or ""),
-            "herkunft": payload.get("herkunft", eintrag.get("herkunft", "")),
-            "notizen": payload.get("notizen", eintrag.get("notizen", "")),
-        }
-        felder, fehler = pruefe_stammdaten(_als_formular(zusammen))
-        if fehler:
-            return jsonify({"error": fehler}), 400
-        verbraucht = sum(float(v.get("menge", 0)) for v in eintrag.get("verbrauch", []))
-        if felder["menge"] + 1e-9 < verbraucht:
-            return jsonify({"error": "Die Menge darf nicht unter dem schon gebuchten Verbrauch liegen."}), 400
-        eintrag.update(felder)
-        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        save_data(data)
-        return jsonify(_api_eintrag(eintrag))
+        return _api_ergebnis(*saatgut_eintrag_lesen(id_))
+    if request.method == "DELETE":
+        return _api_ergebnis(*saatgut_eintrag_loeschen(id_))
+    return _api_ergebnis(*saatgut_eintrag_aktualisieren(id_, request.get_json(silent=True) or {}))
 
 
 @app.route("/api/v1/saatgut/<id_>/verbrauch", methods=["POST"])
 def api_verbrauch(id_):
-    if not ist_uuid(id_):
-        return jsonify({"error": "Saatgut nicht gefunden."}), 404
-    payload = request.get_json(silent=True) or {}
-    datum = str(payload.get("datum", "")).strip()
-    zweck = str(payload.get("zweck", "")).strip()
-    try:
-        menge = parse_menge(str(payload.get("menge", "")))
-        datetime.strptime(datum, "%Y-%m-%d")
-    except ValueError:
-        return jsonify({"error": "Datum und Menge müssen gültig sein."}), 400
-    if menge <= 0:
-        return jsonify({"error": "Menge muss größer als 0 sein."}), 400
-    with daten_sperre():
-        data = load_data()
-        eintrag = find_by_id(data["saatgut"], id_)
-        if eintrag is None:
-            return jsonify({"error": "Saatgut nicht gefunden."}), 404
-        verbleibend = berechne_verbleibend(eintrag)
-        if menge > verbleibend + 1e-9:
-            return jsonify({"error": "Menge überschreitet die verbleibende Menge."}), 400
-        eintrag.setdefault("verbrauch", []).append({
-            "id": str(uuid.uuid4()),
-            "datum": datum,
-            "menge": menge,
-            "zweck": zweck,
-        })
-        eintrag["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        save_data(data)
-        return jsonify(_api_eintrag(eintrag))
-
-
-def _api_beet(beet: dict) -> dict:
-    angereichert = beete.beet_anreichern(beet, _saatgut_karte())
-    foto = angereichert.get("foto") if isinstance(angereichert.get("foto"), dict) else None
-    angereichert["foto"] = foto
-    angereichert["foto_vorhanden"] = bool(foto and foto.get("dateiname"))
-    return angereichert
-
-
-def _api_pflanzung_felder(payload: dict, bestehend: dict | None = None) -> tuple[dict | None, str | None]:
-    bestehend = bestehend or {}
-    status, fehler = beete.pruefe_status(payload.get("status", bestehend.get("status", "geplant")))
-    if fehler:
-        return None, fehler
-    saison, fehler = beete.parse_saison(payload.get("saison", bestehend.get("saison")))
-    if fehler:
-        return None, fehler
-    datum, fehler = beete.parse_datum(payload.get("datum", bestehend.get("datum", "")))
-    if fehler:
-        return None, fehler
-    notizen = str(payload.get("notizen", bestehend.get("notizen", "")) or "").strip()
-    if len(notizen) > beete.NOTIZ_MAX:
-        return None, "Die Notiz ist zu lang."
-    return {"status": status, "saison": saison, "datum": datum, "notizen": notizen}, None
+    return _api_ergebnis(*saatgut_verbrauch_buchen(id_, request.get_json(silent=True) or {}))
 
 
 @app.route("/api/v1/beete", methods=["GET", "POST"])
 def api_beete():
     if request.method == "GET":
-        suche = request.args.get("suche", "").strip().lower()
-        liste = [_api_beet(b) for b in beete.load_beete()["beete"]]
-        if suche:
-            liste = [
-                b for b in liste
-                if suche in (b.get("name") or "").lower()
-                or suche in (b.get("standort") or "").lower()
-                or suche in (b.get("notizen") or "").lower()
-                or suche in (b.get("typ_name") or "").lower()
-            ]
-        return jsonify({"beete": liste})
-    payload = request.get_json(silent=True) or {}
-    felder, fehler = beete.pruefe_beet(payload)
-    if fehler:
-        return jsonify({"error": fehler}), 400
-    jetzt = datetime.now().isoformat(timespec="seconds")
-    with beete_sperre():
-        data = beete.load_beete()
-        eintrag = {
-            "id": str(uuid.uuid4()),
-            **felder,
-            "erstellt_am": jetzt,
-            "geaendert_am": jetzt,
-            "bepflanzungen": [],
-        }
-        data["beete"].append(eintrag)
-        beete.save_beete(data)
-    return jsonify(_api_beet(eintrag)), 201
+        return jsonify({"beete": beete_suchen(request.args.get("suche", ""))})
+    return _api_ergebnis(*beet_anlegen(request.get_json(silent=True) or {}))
 
 
 @app.route("/api/v1/beete/<id_>", methods=["GET", "PATCH", "DELETE"])
 def api_beet(id_):
-    if not ist_uuid(id_):
-        return jsonify({"error": "Beet nicht gefunden."}), 404
     if request.method == "GET":
-        beet = beete.finde_beet(beete.load_beete(), id_)
-        if beet is None:
-            return jsonify({"error": "Beet nicht gefunden."}), 404
-        return jsonify(_api_beet(beet))
-    with beete_sperre():
-        data = beete.load_beete()
-        beet = beete.finde_beet(data, id_)
-        if beet is None:
-            return jsonify({"error": "Beet nicht gefunden."}), 404
-        if request.method == "DELETE":
-            data["beete"] = [b for b in data["beete"] if b.get("id") != id_]
-            beete.save_beete(data)
-            loesche_foto_ordner(id_)
-            return jsonify({"ok": True})
-        payload = request.get_json(silent=True) or {}
-        zusammen = {
-            "name": payload.get("name", beet.get("name", "")),
-            "typ": payload.get("typ", beet.get("typ", "")),
-            "groesse": payload.get("groesse", beet.get("groesse", "")),
-            "standort": payload.get("standort", beet.get("standort", "")),
-            "notizen": payload.get("notizen", beet.get("notizen", "")),
-        }
-        felder, fehler = beete.pruefe_beet(zusammen)
-        if fehler:
-            return jsonify({"error": fehler}), 400
-        beet.update(felder)
-        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        beete.save_beete(data)
-        return jsonify(_api_beet(beet))
+        return _api_ergebnis(*beet_lesen(id_))
+    if request.method == "DELETE":
+        return _api_ergebnis(*beet_loeschen(id_))
+    return _api_ergebnis(*beet_aktualisieren(id_, request.get_json(silent=True) or {}))
 
 
 @app.route("/api/v1/beete/<id_>/foto", methods=["GET", "POST", "DELETE"])
@@ -2957,70 +3117,24 @@ def api_beet_foto(id_):
 
 @app.route("/api/v1/beete/<id_>/bepflanzungen", methods=["POST"])
 def api_pflanzungen_anlegen(id_):
-    if not ist_uuid(id_):
-        return jsonify({"error": "Beet nicht gefunden."}), 404
-    payload = request.get_json(silent=True) or {}
-    felder, fehler = _api_pflanzung_felder(payload)
-    if fehler:
-        return jsonify({"error": fehler}), 400
-    ids = beete.saatgut_ids_aus(payload)
-    if not ids:
-        return jsonify({"error": "Bitte mindestens ein Saatgut auswählen."}), 400
-    karte = _saatgut_karte()
-    if any(kennung not in karte for kennung in ids):
-        return jsonify({"error": "Mindestens ein gewähltes Saatgut wurde nicht gefunden."}), 400
-    with beete_sperre():
-        data = beete.load_beete()
-        beet = beete.finde_beet(data, id_)
-        if beet is None:
-            return jsonify({"error": "Beet nicht gefunden."}), 404
-        angelegt = []
-        for kennung in ids:
-            pflanzung = beete.neue_pflanzung(
-                karte[kennung], felder["status"], felder["saison"], felder["datum"], felder["notizen"]
-            )
-            beet.setdefault("bepflanzungen", []).append(pflanzung)
-            angelegt.append(pflanzung)
-        beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        beete.save_beete(data)
-        antwort = _api_beet(beet)
-    antwort["angelegt"] = [beete.pflanzung_anreichern(p, karte) for p in angelegt]
-    return jsonify(antwort), 201
+    return _api_ergebnis(*bepflanzungen_anlegen(id_, request.get_json(silent=True) or {}))
 
 
 @app.route("/api/v1/beete/<id_>/bepflanzungen/<pflanzung_id>", methods=["PATCH", "DELETE"])
 def api_pflanzung(id_, pflanzung_id):
-    if not ist_uuid(id_) or not ist_uuid(pflanzung_id):
-        return jsonify({"error": "Bepflanzung nicht gefunden."}), 404
-    with beete_sperre():
-        data = beete.load_beete()
-        beet = beete.finde_beet(data, id_)
-        if beet is None:
-            return jsonify({"error": "Beet nicht gefunden."}), 404
-        pflanzung = beete.finde_pflanzung(beet, pflanzung_id)
-        if pflanzung is None:
-            return jsonify({"error": "Bepflanzung nicht gefunden."}), 404
-        if request.method == "DELETE":
-            beet["bepflanzungen"] = [p for p in beet.get("bepflanzungen") or [] if p.get("id") != pflanzung_id]
-            beet["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-            beete.save_beete(data)
-            return jsonify({"ok": True})
-        payload = request.get_json(silent=True) or {}
-        felder, fehler = _api_pflanzung_felder(payload, pflanzung)
-        if fehler:
-            return jsonify({"error": fehler}), 400
-        if felder["status"] != pflanzung.get("status") and "datum" not in payload and not pflanzung.get("datum"):
-            felder["datum"] = date.today().isoformat()
-        pflanzung.update(felder)
-        pflanzung["geaendert_am"] = datetime.now().isoformat(timespec="seconds")
-        beet["geaendert_am"] = pflanzung["geaendert_am"]
-        beete.save_beete(data)
-        return jsonify(_api_beet(beet))
+    if request.method == "DELETE":
+        return _api_ergebnis(*bepflanzung_loeschen(id_, pflanzung_id))
+    return _api_ergebnis(*bepflanzung_aendern(id_, pflanzung_id, request.get_json(silent=True) or {}))
 
 
 @app.route("/api/v1/ki")
 def api_ki():
     return jsonify(konto.einstellungen_oeffentlich())
+
+
+@app.route("/mcp", methods=["GET", "POST", "DELETE"])
+def mcp_endpunkt():
+    return mcp_server.http_anfrage()
 
 
 def _einladungslink(roh: str) -> str:
@@ -3316,6 +3430,7 @@ def token_verwalten():
         mandanten=konto.mandanten_fuer_benutzer(benutzer),
         mandanten_namen=mandanten_namen,
         mandant_id=mandant_id,
+        mcp_url=request.url_root.rstrip("/") + "/mcp",
     )
 
 
